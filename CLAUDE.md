@@ -230,6 +230,27 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   same flush hook); existing projects get codes only from Admin →
   Maintenance → "Give existing projects their codes" (never at boot).
 
+- Funding account = `actuals.funding_account(txn)` (2026-12-03) — the ONE
+  rule for "which card / bank account paid this": `{kind card|bank|ap|cash|
+  other, name, last4, suffix, account, label, short, key}` — "Chase Ink
+  ••4417", "Ops Checking ••1101 · ACH" / "· Check #1041", "Accounts
+  Payable". It reads the `qbo_account` MIRROR (`models.QBOAccount`, Alembic
+  0031 + essential pass; written ONLY by `qbo_sync.refresh_account_mirror`
+  at every `sync_company` and from Admin → QuickBooks accounts → Refresh;
+  upsert, never delete, `nickname` is a person's and wins in every label;
+  QuickBooks is never written) by `Transaction.qbo_account_id`, then the
+  row's `qbo_account_name` / `payment_type` / `check_number` (the sync
+  payload's facts, `qbo_sync.funding_ref` is the one reading of the ref),
+  then the legacy "CC: 1234" in `account_code_name` until Maintenance →
+  "Backfill card / account on charges" clears it. `account_code_name` is
+  the COA line name and NOTHING else — the sync no longer writes an account
+  string into it. The Card / account column + filter (`funding_options`,
+  keys `acct:<id>` / `card:<last4>` / `pm:<method>`, server filter
+  `funding_filter_clause`), the detail window, the company ledger + CSV,
+  the drill-downs, ledger.json and `is_card_payment` (1099) all read it —
+  never a private "••" + card_last4. `actuals.account_index()` is the
+  per-request cache (`invalidate_account_index` after a nickname write).
+
 ## Splitting app.py (M1, ongoing)
 Route slices move to `routes/<name>.py` — plain modules using `@app.route` on
 the SAME app object (endpoint names/URLs unchanged; NO blueprints — url_for

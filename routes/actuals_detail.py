@@ -37,7 +37,8 @@ from project_codes import ref_for
 from actuals import (build_line_picker_options, claim_for, ClaimError,
                      fold_invoice_children_onto_charge, invoice_children_of, is_bank_sourced,
                      pool_txn, split_snapshot, txn_snapshot, counted_twice_for_project,
-                     unmatch_receipt, PAYMENT_METHOD_LABELS, loanout_via, payee_display)
+                     unmatch_receipt, PAYMENT_METHOD_LABELS, loanout_via, payee_display,
+                     funding_account)
 
 
 SOURCE_LABELS = {'qbo_sync': 'QuickBooks', 'reconciled': 'QuickBooks', 'csv_import': 'CSV',
@@ -312,6 +313,8 @@ def _detail_for_txn(pid, t):
                 "date": (t.txn_date or '')[:10] or None, "vendor": t.vendor,
                 "memo": t.note, "card_last4": t.card_last4,
                 "account": t.qbo_account_id, "payment_method": t.payment_method,
+                # Which card / account paid it (2026-12-03): ONE rule.
+                "funding": funding_account(t),
                 "payment_method_label": PAYMENT_METHOD_LABELS.get(t.payment_method or '', None),
                 "paid_by": paid_by,
                 "qbo": ({"id": t.qbo_txn_id, "type": t.qbo_txn_type, "payee": _qbo_payee_name(t),

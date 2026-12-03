@@ -2,25 +2,45 @@
 {% block title %}QuickBooks accounts — FPBudget{% endblock %}
 
 {# ══════════════════════════════════════════════════════════════════════════
-   Company QuickBooks account set (company ledger, 2026-11-03). Every bank
-   and credit-card account checked here is pulled by the company-wide sync
-   into one pool that every project's Actuals works from. Replaces the
-   per-project "Accounts feeding this project" picker (retired). Admin+.
+   Company QuickBooks accounts (company ledger, 2026-11-03; the account
+   MIRROR, 2026-12-03). Every bank and credit-card account checked here is
+   pulled by the company-wide sync into one pool that every project's
+   Actuals works from. The list is the qbo_account mirror (refreshed by
+   every sync and by Refresh here): name, a nickname a person gives it,
+   type, last four, the charges on it. The nickname names the account in
+   every Card / account label (actuals.funding_account). Admin+.
    ══════════════════════════════════════════════════════════════════════ #}
 {% block content %}
 <style>
-  .qa-page { max-width: 820px; margin: 0 auto; padding-bottom: 40px; }
+  .qa-page { max-width: 920px; margin: 0 auto; padding-bottom: 40px; }
   .qa-intro { font-size: .86rem; color: var(--text-muted); margin: 0 0 16px; }
   .qa-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; }
-  .qa-acct { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, var(--bg-2)); font-size: .9rem; cursor: pointer; }
+  .qa-head { display: grid; grid-template-columns: 24px 1fr 150px 90px 70px 1fr; gap: 12px; padding: 4px 4px 8px; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+  .qa-acct { display: grid; grid-template-columns: 24px 1fr 150px 90px 70px 1fr; gap: 12px; align-items: center; padding: 9px 4px; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, var(--bg-2)); font-size: .9rem; }
   .qa-acct:last-child { border-bottom: 0; }
-  .qa-acct input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
-  .qa-acct .n { font-weight: 500; flex: 1; }
-  .qa-acct .t { font-size: .78rem; color: var(--text-muted); }
-  .qa-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .qa-acct.off { opacity: .6; }
+  .qa-acct input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+  .qa-acct .n { font-weight: 500; min-width: 0; }
+  .qa-acct .n .sub { display: block; font-size: .74rem; color: var(--text-muted); font-weight: 400; }
+  .qa-acct .t, .qa-acct .m, .qa-acct .c { font-size: .8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .qa-acct .c { text-align: right; }
+  .qa-acct .nick { display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .qa-acct .nick input { flex: 1; min-width: 0; font: inherit; font-size: .84rem; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+  .qa-acct .nick .st { font-size: .72rem; color: var(--text-muted); white-space: nowrap; }
+  .qa-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
   .qa-foot .s { font-size: .8rem; color: var(--text-muted); margin-right: auto; }
   .qa-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: .82rem; margin: 0 0 14px; }
   .qa-kv dt { color: var(--text-muted); } .qa-kv dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .qa-group { font-size: .76rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; padding: 12px 4px 4px; }
+  .qa-unknown { font-size: .82rem; color: var(--text-muted); margin: 12px 0 0; }
+  @media (max-width: 760px) {
+    .qa-head { display: none; }
+    .qa-acct { grid-template-columns: 24px 1fr 70px; grid-template-areas: "cb name count" "cb meta meta" "cb nick nick"; }
+    .qa-acct input[type=checkbox] { grid-area: cb; }
+    .qa-acct .n { grid-area: name; } .qa-acct .c { grid-area: count; }
+    .qa-acct .t { grid-area: meta; } .qa-acct .m { display: none; }
+    .qa-acct .nick { grid-area: nick; }
+  }
 </style>
 <div class="pay-page qa-page">
   <div class="pay-head">
@@ -34,31 +54,63 @@
     </div>
   </div>
   <p class="qa-intro">
-    The accounts the company-wide sync pulls. Every transaction on a checked account lands once in the company
-    pool, where every project's Actuals can claim it. The rule is "all transactions from our QuickBooks show up
-    all the time" — check every bank and card the company spends from.
+    The cards and bank accounts the company spends from, mirrored from QuickBooks. Every transaction on a
+    checked account lands once in the company pool, where every project's Actuals can claim it — check every
+    bank and card the company spends from. Give an account a nickname and that is how its charges read
+    everywhere ("Steven's Amex ••1005").
   </p>
   <div class="qa-card">
     {% if not d.connected %}
-      <p style="margin:0;font-size:.88rem">QuickBooks is not connected. <a href="{{ url_for('admin_panel') }}#company-qbo">Connect it in Admin</a> first.</p>
-    {% else %}
+      <p style="margin:0 0 12px;font-size:.88rem">QuickBooks is not connected. <a href="{{ url_for('admin_panel') }}#company-qbo">Connect it in Admin</a> to pull and refresh the accounts.{% if d.accounts %} The accounts below are the last mirror.{% endif %}</p>
+    {% endif %}
+    {% if d.connected or d.accounts %}
       <dl class="qa-kv">
         <dt>Synced through</dt><dd>{{ d.sync_through or '—' }}</dd>
         <dt>Last sync</dt><dd>{{ d.last_synced or 'never' }}</dd>
         <dt>Change capture</dt><dd>{{ d.last_cdc_sync or '—' }}</dd>
+        <dt>Accounts refreshed</dt><dd id="qa-mirror-at">{{ d.mirror_synced_at or 'not yet' }}</dd>
       </dl>
-      {% if d.error %}<p style="color:var(--red);font-size:.85rem">{{ d.error }}</p>{% endif %}
-      <div id="qa-list">
-        {% for a in d.accounts %}
-        <label class="qa-acct"><input type="checkbox" class="qa-cb" value="{{ a.id }}" {{ 'checked' if a.enabled else '' }}>
-          <span class="n">{{ a.name }}</span>
-          <span class="t">{{ 'Credit card' if a.type == 'Credit Card' else 'Bank' }}{% if a.mask %} · {{ a.mask }}{% endif %}</span></label>
-        {% else %}
-        {% if not d.error %}<p style="font-size:.85rem;color:var(--text-muted);margin:0">No bank or credit-card accounts on the connected QuickBooks company.</p>{% endif %}
+      {% if d.error %}<p style="color:var(--red);font-size:.85rem" id="qa-error">{{ d.error }}</p>{% endif %}
+      <div id="qa-list" role="table" aria-label="QuickBooks accounts">
+        <div class="qa-head" role="row"><span></span><span>Account</span><span>Nickname</span><span>Type</span><span>Last four</span><span style="text-align:right">Charges</span></div>
+        {% set groups = [('Bank', 'Bank accounts'), ('Credit Card', 'Credit cards'), ('Accounts Payable', 'Accounts payable')] %}
+        {% for tkey, tlabel in groups %}
+          {% set rows = d.accounts | selectattr('type', 'equalto', tkey) | list %}
+          {% if rows %}
+          <div class="qa-group">{{ tlabel }}</div>
+          {% for a in rows %}
+          <div class="qa-acct {{ '' if a.active else 'off' }}" role="row" data-aid="{{ a.id }}">
+            <input type="checkbox" class="qa-cb" value="{{ a.id }}" {{ 'checked' if a.enabled else '' }} {{ '' if a.pullable else 'disabled' }}
+                   aria-label="Pull {{ a.name }} into the company pool" title="{{ 'Pulled by the company sync' if a.pullable else 'Accounts payable is not pulled; its bill payments arrive on the bank or card that paid them' }}">
+            <span class="n">{{ a.name }}{% if not a.active %} <span class="sub">inactive in QuickBooks</span>{% endif %}{% if a.sub_type %}<span class="sub">{{ a.sub_type | replace('_', ' ') }}</span>{% endif %}</span>
+            <span class="nick"><input type="text" class="qa-nick" value="{{ a.nickname }}" placeholder="Nickname" maxlength="80" aria-label="Nickname for {{ a.name }}" {{ '' if current_user.is_admin else 'disabled' }}><span class="st" aria-live="polite"></span></span>
+            <span class="t">{{ 'Credit card' if a.type == 'Credit Card' else ('Payable' if a.type == 'Accounts Payable' else 'Bank') }}</span>
+            <span class="m">{% if a.mask %}••{{ a.mask }}{% else %}—{% endif %}</span>
+            <span class="c">{{ a.charges }}</span>
+          </div>
+          {% endfor %}
+          {% endif %}
         {% endfor %}
+        {% set other = d.accounts | rejectattr('type', 'in', ['Bank', 'Credit Card', 'Accounts Payable']) | list %}
+        {% for a in other %}
+          <div class="qa-acct" role="row" data-aid="{{ a.id }}">
+            <input type="checkbox" class="qa-cb" value="{{ a.id }}" {{ 'checked' if a.enabled else '' }} disabled aria-label="{{ a.name }}">
+            <span class="n">{{ a.name }}</span>
+            <span class="nick"><input type="text" class="qa-nick" value="{{ a.nickname }}" placeholder="Nickname" maxlength="80" aria-label="Nickname for {{ a.name }}" {{ '' if current_user.is_admin else 'disabled' }}><span class="st"></span></span>
+            <span class="t">{{ a.type }}</span>
+            <span class="m">{% if a.mask %}••{{ a.mask }}{% else %}—{% endif %}</span>
+            <span class="c">{{ a.charges }}</span>
+          </div>
+        {% endfor %}
+        {% if not d.accounts and not d.error %}<p style="font-size:.85rem;color:var(--text-muted);margin:8px 0 0">No bank or credit-card accounts on the connected QuickBooks company yet — Refresh accounts pulls the list.</p>{% endif %}
       </div>
+      {% if d.unknown %}
+      <p class="qa-unknown">Charges on accounts the mirror does not know (an account type QuickBooks does not list as bank, card or payable, or one deleted there):
+        {% for u in d.unknown %}account #{{ u.id }} ({{ u.charges }}){{ ', ' if not loop.last else '' }}{% endfor %}.</p>
+      {% endif %}
       <div class="qa-foot">
         <span class="s" id="qa-status">{{ d.enabled|length }} selected</span>
+        <button type="button" class="pay-btn" id="qa-refresh" {{ '' if d.connected else 'disabled' }} title="Pull the account list from QuickBooks now (names, types, last four). Nothing is written to QuickBooks.">Refresh accounts</button>
         {% if current_user.is_admin %}<button type="button" class="pay-btn primary" id="qa-save">Save accounts</button>
         {% else %}<span class="s">Read-only — the company account set is changed by an admin.</span>{% endif %}
       </div>
@@ -67,19 +119,50 @@
 </div>
 <script>
 (function () {
-  const btn = document.getElementById('qa-save'); if (!btn) return;
   const st = document.getElementById('qa-status');
-  btn.addEventListener('click', async () => {
+  const btn = document.getElementById('qa-save');
+  const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+  if (btn) btn.addEventListener('click', async () => {
     const ids = Array.from(document.querySelectorAll('.qa-cb:checked')).map(c => c.value);
     btn.disabled = true; st.textContent = 'Saving…';
     try {
       const r = await fetch('{{ url_for("admin_qbo_accounts_save") }}', { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ account_ids: ids }) });
+        headers, body: JSON.stringify({ account_ids: ids }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
       st.textContent = `Saved ${j.count} account${j.count === 1 ? '' : 's'}`;
     } catch (e) { st.textContent = e.message || 'Could not save'; }
     finally { btn.disabled = false; }
+  });
+  const rf = document.getElementById('qa-refresh');
+  if (rf) rf.addEventListener('click', async () => {
+    rf.disabled = true; st.textContent = 'Refreshing from QuickBooks…';
+    try {
+      const r = await fetch('{{ url_for("admin_qbo_accounts_refresh") }}', { method: 'POST', credentials: 'same-origin', headers, body: '{}' });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      st.textContent = `Refreshed · ${j.accounts.length} account${j.accounts.length === 1 ? '' : 's'}` + (j.refreshed && j.refreshed.new ? ` (${j.refreshed.new} new)` : '');
+      setTimeout(() => window.location.reload(), 600);
+    } catch (e) { st.textContent = e.message || 'Could not refresh'; rf.disabled = false; }
+  });
+  // Nickname: saved on change / Enter, per account.
+  document.querySelectorAll('.qa-nick').forEach(inp => {
+    const row = inp.closest('.qa-acct'); const out = row.querySelector('.st');
+    let last = inp.value;
+    const save = async () => {
+      const v = inp.value.trim();
+      if (v === last) return;
+      out.textContent = 'Saving…';
+      try {
+        const r = await fetch('/admin/qbo-accounts/' + encodeURIComponent(row.dataset.aid) + '/nickname', { method: 'POST', credentials: 'same-origin', headers, body: JSON.stringify({ nickname: v }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        last = j.nickname || ''; inp.value = last; out.textContent = last ? 'Saved' : 'Cleared';
+        setTimeout(() => { if (out.textContent === 'Saved' || out.textContent === 'Cleared') out.textContent = ''; }, 1800);
+      } catch (e) { out.textContent = e.message || 'Could not save'; }
+    };
+    inp.addEventListener('change', save);
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
   });
 })();
 </script>

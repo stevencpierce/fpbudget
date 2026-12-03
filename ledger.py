@@ -63,6 +63,15 @@ from models import (db, Transaction, TransactionSplit, TransactionMergeLog, Proj
 
 log = logging.getLogger(__name__)
 
+
+def _funding_label(txn):
+    """actuals.funding_account(txn)['label'] — lazy, fail-open."""
+    try:
+        from actuals import funding_account
+        return funding_account(txn).get('label') or ''
+    except Exception:
+        return ''
+
 MARKER = 'company_ledger_v1'
 LOCK_KEY = 776700001
 PAYEE_DIFFERS = 'receipt payee differs from QuickBooks'
@@ -276,7 +285,8 @@ def _carry_plan(keeper, copy):
         out['note'] = copy.note
     elif cn and cn != kn and cn not in kn:
         out['note'] = (kn + f" [from copy #{copy.id}] " + cn)[:2000]
-    for f in ('card_last4', 'qbo_category', 'qbo_entity_ref', 'qbo_account_id'):
+    for f in ('card_last4', 'qbo_category', 'qbo_entity_ref', 'qbo_account_id',
+              'qbo_account_name', 'payment_type', 'check_number'):
         if getattr(copy, f, None) and not getattr(keeper, f, None):
             out[f] = getattr(copy, f)
     if getattr(copy, 'payee_id', None) and not getattr(keeper, 'payee_id', None):
@@ -908,7 +918,9 @@ def conflicts(project_id=None):
             "qbo_txn_id": key[0], "qbo_txn_type": key[1],
             "kind": kind, "reasons": sorted(reasons),
             "amount": float(first.amount or 0), "is_expense": bool(first.is_expense),
-            "date": first.txn_date, "account": first.account_code_name if not first.account_code else None,
+            "date": first.txn_date,
+            # The funding account (2026-12-03): ONE rule, actuals.funding_account.
+            "account": (_funding_label(first) or None),
             "card_last4": first.card_last4,
             "qbo_payee": qbo_payee,
             "payee_differs": payee_info,

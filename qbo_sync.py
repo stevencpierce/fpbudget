@@ -161,18 +161,48 @@ def get_valid_token(conn, db):
 
 # ── QBO data fetch ────────────────────────────────────────────────────
 
-def list_qbo_accounts(conn, db):
-    """List active **Bank** and **Credit Card** accounts on the QBO
-    realm. These are the only account types that hold spend the user
-    cares about for budget actuals (income/equity/etc are noise).
-    User selects per-project from this filtered list.
-    """
+# The account types the mirror keeps (qbo_account): where money moves
+# from. The company account SET (what the sync pulls) is still chosen from
+# Bank + Credit Card only; Accounts Payable is mirrored so a BillPayment
+# whose only account ref is its AP account still reads as "Accounts
+# Payable" instead of a bare id.
+MIRROR_ACCOUNT_TYPES = ("Bank", "Credit Card", "Accounts Payable")
+PULL_ACCOUNT_TYPES = ("Bank", "Credit Card")
+
+
+def _account_dict(a):
+    """One QuickBooks Account record → the dict shape every caller reads
+    (list_qbo_accounts / get_qbo_account_by_id / the mirror). `mask` is the
+    last four of AcctNum, else the trailing digits of the name (Chase Ink
+    8432 → 8432) — actuals.last4_from_name is the same rule."""
+    from actuals import last4_from_name
+    num = (a.get("AcctNum") or "").strip()
+    mask = num[-4:] if len(num) >= 4 and num[-4:].isdigit() else ""
+    if not mask:
+        mask = last4_from_name(a.get("Name") or "") or ""
+    return {
+        "id":       str(a["Id"]),
+        "name":     a.get("Name") or f"Account #{a['Id']}",
+        "mask":     mask,
+        "type":     a.get("AccountType", "") or "",
+        "sub_type": a.get("AccountSubType", "") or "",
+        "active":   (a.get("Active") if a.get("Active") is not None else True),
+        "currency": ((a.get("CurrencyRef") or {}).get("value") or "")[:8],
+    }
+
+
+def list_qbo_accounts(conn, db, types=PULL_ACCOUNT_TYPES, active_only=True):
+    """List the **Bank** and **Credit Card** accounts on the QBO realm (the
+    types a person can put in the company account set; income / equity
+    are noise). `types=MIRROR_ACCOUNT_TYPES, active_only=False` is the
+    mirror's wider pull. Each row: {id, name, mask, type, sub_type, active,
+    currency}."""
     token = get_valid_token(conn, db)
+    _types = ", ".join("'" + t.replace("'", "") + "'" for t in types)
     query = (
-        "SELECT * FROM Account "
-        "WHERE Active = true "
-        "AND AccountType IN ('Bank', 'Credit Card') "
-        "MAXRESULTS 1000"
+        "SELECT * FROM Account WHERE "
+        + ("Active = true AND " if active_only else "")
+        + f"AccountType IN ({_types}) MAXRESULTS 1000"
     )
     resp  = requests.get(
         f"{_qbo_base_url()}/{conn.realm_id}/query",
@@ -182,15 +212,74 @@ def list_qbo_accounts(conn, db):
     )
     resp.raise_for_status()
     accts = resp.json().get("QueryResponse", {}).get("Account", [])
-    return [
-        {
-            "id":   a["Id"],
-            "name": a["Name"],
-            "mask": (a.get("AcctNum") or "")[-4:],
-            "type": a.get("AccountType", ""),
-        }
-        for a in accts
-    ]
+    return [_account_dict(a) for a in accts if a.get("Id")]
+
+
+def account_meta_from_mirror(db):
+    """{qbo_account_id: {id, name, mask, type, sub_type, active, currency,
+    nickname}} from the qbo_account mirror alone (no network). Fail-open:
+    an unreadable table is an empty dict."""
+    from models import QBOAccount
+    out = {}
+    try:
+        for a in QBOAccount.query.all():
+            out[str(a.qbo_account_id)] = {
+                "id": str(a.qbo_account_id), "name": a.name or f"Account #{a.qbo_account_id}",
+                "mask": a.acct_num_mask or "", "type": a.account_type or "",
+                "sub_type": a.account_sub_type or "", "active": a.active,
+                "currency": a.currency or "", "nickname": a.nickname or None,
+            }
+    except Exception as e:
+        log.warning(f"[qbo] account mirror unreadable (treated as empty): {e}")
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+    return out
+
+
+def refresh_account_mirror(conn, db, fetch=None):
+    """Pull every bank / credit-card / AP account on the QuickBooks company
+    into the qbo_account mirror (QuickBooks → FPBudget only; upsert, never
+    delete, nickname never touched). Returns the account_meta dict the sync
+    reads ({id: {...}}, mirror shape, nickname included). Fail-open: when
+    QuickBooks cannot be reached the mirror stays as it is and the current
+    mirror is returned, so labels still resolve. `fetch` is for tests."""
+    from models import QBOAccount
+    fetch = fetch or (lambda: list_qbo_accounts(conn, db, types=MIRROR_ACCOUNT_TYPES, active_only=False))
+    try:
+        accts = fetch()
+    except Exception as e:
+        log.warning(f"[qbo] account mirror refresh failed (keeping the mirror): {e}")
+        return account_meta_from_mirror(db)
+    now = datetime.datetime.utcnow()
+    n_new = n_upd = 0
+    for a in accts:
+        aid = str(a["id"])
+        row = db.session.get(QBOAccount, aid)
+        if row is None:
+            row = QBOAccount(qbo_account_id=aid)
+            db.session.add(row)
+            n_new += 1
+        else:
+            n_upd += 1
+        row.name = (a.get("name") or "")[:200] or row.name
+        row.account_type = (a.get("type") or "")[:60] or row.account_type
+        row.account_sub_type = (a.get("sub_type") or "")[:60] or row.account_sub_type
+        if a.get("mask"):
+            row.acct_num_mask = str(a["mask"])[-4:]
+        if a.get("active") is not None:
+            row.active = bool(a["active"])
+        if a.get("currency"):
+            row.currency = str(a["currency"])[:8]
+        row.synced_at = now
+    try:
+        db.session.flush()
+    except Exception as e:
+        log.warning(f"[qbo] account mirror write failed: {e}")
+        db.session.rollback()
+    log.info(f"[qbo] account mirror: {n_new} new, {n_upd} refreshed")
+    return account_meta_from_mirror(db)
 
 
 def get_qbo_account_by_id(conn, db, account_id):
@@ -213,14 +302,29 @@ def get_qbo_account_by_id(conn, db, account_id):
         a = resp.json().get("Account") or {}
         if not a.get("Id"):
             return None
-        return {
-            "id":   a["Id"],
-            "name": a.get("Name") or f"Account #{a['Id']}",
-            "mask": (a.get("AcctNum") or "")[-4:],
-            "type": a.get("AccountType", ""),
-        }
+        return _account_dict(a)
     except Exception:
         return None
+
+
+def funding_ref(txn, entity):
+    """(account id, account name) of the account the money moved on — the
+    ONE reading of the QuickBooks shape for every entity:
+      Deposit                  DepositToAccountRef
+      BillPayment              CheckPayment.BankAccountRef, else
+                               CreditCardPayment.CCAccountRef, else APAccountRef
+      Purchase / CreditCardCredit   AccountRef
+    Both values may be None."""
+    if entity == "Deposit":
+        ref = txn.get("DepositToAccountRef") or {}
+    elif entity == "BillPayment":
+        ref = ((txn.get("CheckPayment") or {}).get("BankAccountRef")
+               or (txn.get("CreditCardPayment") or {}).get("CCAccountRef")
+               or txn.get("APAccountRef") or {})
+    else:
+        ref = txn.get("AccountRef") or {}
+    aid = ref.get("value")
+    return (str(aid) if aid not in (None, "") else None), (ref.get("name") or None)
 
 
 def _extract_txn_fields(txn, entity, acct_ref, account_meta):
@@ -314,14 +418,21 @@ def _extract_txn_fields(txn, entity, acct_ref, account_meta):
         _bits.append(" + ".join(_lb)[:220])
     note = " · ".join(dict.fromkeys(_bits))[:480]
 
-    # Account-name display tag (Credit Card vs Bank, with last-4)
-    meta = (account_meta or {}).get(acct_ref, {})
-    if meta:
-        prefix    = "CC" if meta.get("type") == "Credit Card" else "Acct"
-        mask      = meta.get("mask", "")
-        acct_disp = f"{prefix}: {mask}" if mask else prefix
-    else:
-        acct_disp = (txn.get("AccountRef") or {}).get("name", "")
+    # The funding account (2026-12-03): the account id goes on the row,
+    # the mirror names it (actuals.funding_account). What the payload
+    # itself says is kept beside it so the charge reads even when the
+    # mirror lacks its account: the AccountRef name, the payment type and
+    # the check number. card_last4 is the account's last four (AcctNum,
+    # else the trailing digits of its name) when the mirror knows it.
+    from actuals import last4_from_name as _l4
+    _ref_id, _ref_name = funding_ref(txn, entity)
+    meta = (account_meta or {}).get(acct_ref or _ref_id, {}) or {}
+    acct_raw_name = (meta.get("name") if meta else None) or _ref_name or None
+    card_last4 = (meta.get("mask") if meta else None) or _l4(_ref_name or "") or None
+    payment_type = (txn.get("PaymentType") or txn.get("PayType") or None)
+    if payment_type is not None:
+        payment_type = str(payment_type)[:20]
+    check_number = (str(_chk)[:20] if _chk else None)
 
     # First line's account name = the QBO category we'll learn against
     qbo_category = None
@@ -344,7 +455,10 @@ def _extract_txn_fields(txn, entity, acct_ref, account_meta):
         "vendor":          vendor,
         "amount":          amount,
         "is_expense":      is_expense,
-        "account_name":    acct_disp,     # display only (Card / Acct + last-4)
+        "qbo_account_name": acct_raw_name,   # what the payload / mirror names the account
+        "card_last4":      card_last4,       # the account's last four, when known
+        "payment_type":    payment_type,     # CreditCard | Check | Cash
+        "check_number":    check_number,
         "note":            note,
         "qbo_entity_ref":  entity_ref,    # Vendor id behind EntityRef (may be None)
     }
@@ -445,15 +559,7 @@ def fetch_transactions(conn, db, account_ids, start_date, end_date,
         skipped_dup = 0
         seen_refs = set()
         for txn in rows:
-            if entity == "Deposit":
-                acct_ref = (txn.get("DepositToAccountRef") or {}).get("value")
-            elif entity == "BillPayment":
-                acct_ref = (txn.get("CheckPayment") or {}).get("BankAccountRef", {}).get("value") \
-                        or (txn.get("CreditCardPayment") or {}).get("CCAccountRef", {}).get("value") \
-                        or (txn.get("APAccountRef") or {}).get("value")
-            else:
-                # Purchase or CreditCardCredit — top-level AccountRef
-                acct_ref = (txn.get("AccountRef") or {}).get("value")
+            acct_ref, _ = funding_ref(txn, entity)     # the ONE reading of the account ref
             if acct_ref:
                 seen_refs.add(acct_ref)
             if acct_ref not in account_id_set:
@@ -521,14 +627,7 @@ def parse_cdc_payload(payload, account_ids, account_meta=None, skip_keys=None):
                         if txn.get("Id"):
                             deleted.append({"qbo_txn_id": str(txn["Id"]), "qbo_txn_type": entity})
                         continue
-                    if entity == "Deposit":
-                        acct_ref = (txn.get("DepositToAccountRef") or {}).get("value")
-                    elif entity == "BillPayment":
-                        acct_ref = ((txn.get("CheckPayment") or {}).get("BankAccountRef", {}).get("value")
-                                    or (txn.get("CreditCardPayment") or {}).get("CCAccountRef", {}).get("value")
-                                    or (txn.get("APAccountRef") or {}).get("value"))
-                    else:   # Purchase / CreditCardCredit — top-level AccountRef
-                        acct_ref = (txn.get("AccountRef") or {}).get("value")
+                    acct_ref, _ = funding_ref(txn, entity)
                     if acct_ref not in account_ids:
                         continue
                     fields = _extract_txn_fields(txn, entity, acct_ref, account_meta)
@@ -871,10 +970,7 @@ def repair_is_expense(project_sheet, conn, db, start_date, end_date, apply=False
     account_ids = company_account_ids(conn)
     if not account_ids:
         raise ValueError("No QuickBooks accounts selected for the company (Admin → QuickBooks).")
-    try:
-        account_meta = {a["id"]: a for a in list_qbo_accounts(conn, db)}
-    except Exception:
-        account_meta = {}
+    account_meta = account_meta_from_mirror(db)
     rows = fetch_transactions(conn, db, account_ids, start_date, end_date,
                               skip_keys=set(), account_meta=account_meta)
     flip_to_credit, flip_to_expense, missing = [], [], []
@@ -1062,13 +1158,14 @@ def sync_company(conn, db, start_date=None, end_date=None):
         f"accounts={account_ids})"
     )
 
-    # 3. Account metadata for nicer display strings.
+    # 3. The account mirror (2026-12-03): every sync refreshes qbo_account
+    # from QuickBooks (upsert, never delete) and reads the names / last
+    # fours from it. Fail-open: an unreachable QuickBooks keeps the mirror.
     try:
-        all_accounts = list_qbo_accounts(conn, db)
-        account_meta = {a["id"]: a for a in all_accounts}
+        account_meta = refresh_account_mirror(conn, db)
     except Exception as _ae:
-        log.warning(f"[qbo] account metadata fetch failed: {_ae}")
-        account_meta = {}
+        log.warning(f"[qbo] account mirror refresh failed: {_ae}")
+        account_meta = account_meta_from_mirror(db)
 
     # 4. Primary fetch — by TxnDate range with overlap. Rows we already
     # imported flow through so blanks can be back-filled; inserts dedupe
@@ -1173,8 +1270,12 @@ def sync_company(conn, db, start_date=None, end_date=None):
                             _ex.suggested_account_code = _m[0]
                 if not _ex.qbo_account_id and r.get("qbo_account_id"):
                     _ex.qbo_account_id = r["qbo_account_id"]; _f = True
-                if not (_ex.account_code_name or '').strip() and r.get("account_name") and not _ex.account_code:
-                    _ex.account_code_name = r["account_name"]; _f = True
+                # Funding facts (2026-12-03): fill blanks only. The display
+                # string that used to land in account_code_name ("CC: 1234")
+                # is no longer written — that column is the COA name.
+                for _ff in ('qbo_account_name', 'card_last4', 'payment_type', 'check_number'):
+                    if r.get(_ff) and not getattr(_ex, _ff, None):
+                        setattr(_ex, _ff, r[_ff]); _f = True
                 if r.get("qbo_entity_ref") and not getattr(_ex, 'qbo_entity_ref', None):
                     _ex.qbo_entity_ref = r["qbo_entity_ref"]; _f = True
                 if _attribute_from_entity_ref(_ex, r.get("qbo_entity_ref"), payee_by_vendor):
@@ -1224,6 +1325,9 @@ def sync_company(conn, db, start_date=None, end_date=None):
             existing_doc_txn.qbo_txn_type   = r["qbo_txn_type"]
             existing_doc_txn.qbo_account_id = r["qbo_account_id"]
             existing_doc_txn.qbo_category   = r["qbo_category"]
+            for _ff in ('qbo_account_name', 'card_last4', 'payment_type', 'check_number'):
+                if r.get(_ff) and not getattr(existing_doc_txn, _ff, None):
+                    setattr(existing_doc_txn, _ff, r[_ff])
             # Trust QBO for the canonical amount + date; the user-typed
             # receipt values may have been approximate.
             _amt_delta = abs(float(existing_doc_txn.amount or 0)
@@ -1268,7 +1372,10 @@ def sync_company(conn, db, start_date=None, end_date=None):
             vendor                  = r["vendor"],
             amount                  = r["amount"],
             is_expense              = r["is_expense"],
-            account_code_name       = r["account_name"],   # display string (CC: 1234)
+            qbo_account_name        = r.get("qbo_account_name"),
+            card_last4              = r.get("card_last4"),
+            payment_type            = r.get("payment_type"),
+            check_number            = r.get("check_number"),
             note                    = r["note"],
             not_project_expense     = False,
             suggested_account_code  = suggested_code,

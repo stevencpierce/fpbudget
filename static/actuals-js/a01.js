@@ -148,12 +148,14 @@
   function matchesFilters(t) {
     if (S.q) {
       const q = S.q.toLowerCase();
-      const hay = ((t.vendor || '') + ' ' + (t.memo || '') + ' ' + (t.name || '') + ' ' + (t.card_last4 || '') + ' ' +
+      const hay = ((t.vendor || '') + ' ' + (t.memo || '') + ' ' + (t.name || '') + ' ' + (t.card_last4 || '') + ' ' + ((t.funding || {}).label || '') + ' ' +
                    ((t.assigned_line || {}).label || '') + ' ' + (t.payee || '') + ' ' + (t.payee_name || '') + ' ' + (t.payee_via || '')).toLowerCase();
       const amt = t.amount != null ? Math.abs(Number(t.amount)).toFixed(2) : '';
       if (!hay.includes(q) && !amt.includes(q.replace(/[$,]/g, ''))) return false;
     }
-    if (S.card && (t.card_last4 || '') !== S.card) return false;
+    // Card / account (2026-12-03): the filter key is the funding account's
+    // (acct:<id> / card:<last4> / pm:<method>), actuals.funding_account.
+    if (S.card && ((t.funding || {}).key || '') !== S.card) return false;
     if (S.from && (t.date || '') && t.date < S.from) return false;
     if (S.to && (t.date || '') && t.date > S.to) return false;
     return true;
@@ -206,15 +208,17 @@
         ban.hidden = false;
       } else { ban.hidden = true; ban.innerHTML = ''; }
     }
-    // Card filter options (kept in sync with the pool).
-    const cards = new Set();
-    (d.transactions || []).concat(d.not_project || []).forEach(t => { if (t.card_last4) cards.add(t.card_last4); });
+    // Card / account filter options: every funding account seen in the
+    // pool with its count (the server's funding_options — ONE rule).
+    const opts = d.funding_options || [];
     const sel = $('aw-card');
-    const have = Array.from(sel.options).map(o => o.value).slice(1).join(',');
-    const want = Array.from(cards).sort();
-    if (have !== want.join(',')) {
-      sel.innerHTML = '<option value="">All cards</option>' + want.map(c => `<option value="${esc(c)}">••${esc(c)}</option>`).join('');
-      sel.value = S.card;
+    const have = Array.from(sel.options).map(o => o.value + '=' + o.textContent).slice(1).join(',');
+    const want = opts.map(o => o.key + '=' + o.label + ' (' + o.count + ')').join(',');
+    if (have !== want) {
+      sel.innerHTML = '<option value="">All cards / accounts</option>'
+        + opts.map(o => `<option value="${esc(o.key)}">${esc(o.label)} (${o.count})</option>`).join('');
+      sel.value = opts.some(o => o.key === S.card) ? S.card : '';
+      if (sel.value !== S.card) S.card = '';
     }
     if (AW.panelActive && AW.panelActive()) { if (AW.renderPanel) AW.renderPanel(); } else renderBudget();
     renderQuick();
@@ -234,13 +238,26 @@
     if (s === 'receipt' || s === 'doc_upload') return '<span class="aw-src receipt">Receipt</span>';
     return '<span class="aw-src manual">Manual</span>';
   }
+  // The Card / account cell (2026-12-03): the funding account the server
+  // resolved (actuals.funding_account — ONE rule): the short form in the
+  // column ("Ink ••1234 · ACH"), the full label on hover; "paid by" for a
+  // typed row someone else paid. Older payloads without `funding` fall
+  // back to the last four / payment method.
   function cardCell(t) {
+    const f = t.funding;
+    if (f && f.label) {
+      const full = f.label + (t.payee && (t.payment_method === 'personal_card' || t.payment_method === 'cash' || t.payment_method === 'other') ? ' · ' + t.payee : '');
+      // the account on one line, how it left a bank (ACH / Check #1041) under it
+      return `<span class="ell" title="${esc(full)}">${esc(f.short_account || f.short || f.label)}</span>`
+        + (f.suffix ? `<span class="fsub ell" title="${esc(full)}">${esc(f.suffix)}</span>` : '');
+    }
     if (t.card_last4) return '••' + esc(t.card_last4);
     const pm = t.payment_method;
     if (pm) return esc((window.__FP_PAYMENT_METHODS || {})[pm] || pm);   // the ONE label map (Cleanup D)
     if ((t.qbo_txn_type || '') === 'BillPayment') return 'ACH';
     return '';
   }
+  AW.cardCell = cardCell;
   function flagChip(t) {
     const red = t.flags.red || [], yel = t.flags.yellow || [];
     if (red.includes('voided_in_qbo')) return '<span class="aw-flag red">Voided in QuickBooks</span>';
@@ -299,7 +316,7 @@
       <div class="aw-cell num muted">${esc(shortDate(t.date))}</div>
       <div class="aw-cell"><span class="vendor ell" title="Double-click the row or press Enter for details">${esc(t.vendor)}</span>${memo}</div>
       <div class="aw-cell num right ${amtCls}">${money(t.amount)}</div>
-      <div class="aw-cell num muted">${cardCell(t)}</div>
+      <div class="aw-cell num muted fund">${cardCell(t)}</div>
       <div class="aw-cell">${sourceChip(t)}</div>
       <div class="aw-cell">${lineCell(t, view)}</div>
       <div class="aw-cell flagcell">${flagChip(t)}<span class="aw-rowacts">
@@ -320,7 +337,7 @@
   const HEAD = (lineHead) => `<div role="row" class="aw-hrow">
       <div class="aw-cell"><input type="checkbox" id="aw-selall" aria-label="Select all"></div>
       <div class="aw-cell">Date</div><div class="aw-cell">Vendor</div><div class="aw-cell right">Amount</div>
-      <div class="aw-cell">Card</div><div class="aw-cell">Source</div><div class="aw-cell">${lineHead}</div>
+      <div class="aw-cell fund">Card / account</div><div class="aw-cell">Source</div><div class="aw-cell">${lineHead}</div>
       <div class="aw-cell">Flag</div></div>`;
 
   function renderTable() {
@@ -461,7 +478,7 @@
     if (!rows.length) html += `<p class="aw-empty">${emptyText()}</p>`;
     else {
       html += `<div role="row" class="aw-hrow"><div class="aw-cell"></div><div class="aw-cell">Date</div><div class="aw-cell">Vendor</div>
-        <div class="aw-cell right">Amount</div><div class="aw-cell">Card</div><div class="aw-cell">Source</div><div class="aw-cell">Excluded</div><div class="aw-cell"></div></div>`;
+        <div class="aw-cell right">Amount</div><div class="aw-cell fund">Card / account</div><div class="aw-cell">Source</div><div class="aw-cell">Excluded</div><div class="aw-cell"></div></div>`;
       rows.forEach(t => {
         const x = t.excluded || {};
         const who = `by ${esc(x.by || 'someone')}${FP.aiBadge(x.by_ai_agent)}${x.at ? ' · ' + esc(shortDate(x.at.slice(0, 10))) : ''}`;
@@ -470,7 +487,7 @@
           <div class="aw-cell num muted">${esc(shortDate(t.date))}</div>
           <div class="aw-cell"><span class="vendor ell">${esc(t.vendor)}</span></div>
           <div class="aw-cell num right amt">${money(t.amount)}</div>
-          <div class="aw-cell num muted">${cardCell(t)}</div>
+          <div class="aw-cell num muted fund">${cardCell(t)}</div>
           <div class="aw-cell">${sourceChip(t)}</div>
           <div class="aw-cell" style="font-size:12px"><span class="ell" title="${esc(x.reason || '')}">${who}${x.reason ? ' · ' + esc(x.reason) : ''}</span></div>
           <div class="aw-cell right" style="gap:4px"><button type="button" class="aw-btn sm" data-act="detail" data-tid="${t.id}">Details</button><button type="button" class="aw-btn sm" data-act="recover" data-tid="${t.id}">Recover</button></div>

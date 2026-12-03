@@ -54,7 +54,7 @@
   .adm-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   .adm-scroll { overflow-x: auto; }
   .adm-table { min-width: 1180px; }
-  .adm-row { display: grid; grid-template-columns: 90px minmax(200px, 1.2fr) 110px 76px 90px minmax(180px, 1fr) minmax(200px, 1.2fr) 130px 110px;
+  .adm-row { display: grid; grid-template-columns: 90px minmax(200px, 1.2fr) 110px 150px 80px minmax(170px, 1fr) minmax(200px, 1.2fr) 130px 110px;
              align-items: center; height: 36px; border-bottom: 1px solid var(--aw-row-border); }
   .adm-row.head { border-bottom: 1px solid var(--border); background: var(--bg); font-size: 11px; font-weight: 600; letter-spacing: .04em;
                   text-transform: uppercase; color: var(--text-muted); }
@@ -94,7 +94,7 @@
       <span class="here">Company ledger</span>
       <span class="adm-tag">Super-admin</span>
     </div>
-    <span class="adm-status"><span class="adm-dot" aria-hidden="true"></span>{{ accounts }} account{{ '' if accounts == 1 else 's' }} in the company set · <span class="num">{{ unclaimed }}</span> unclaimed{% if conflicts %} · <a href="{{ url_for('admin_ledger_conflicts') }}">{{ conflicts }} to review</a>{% endif %} · <span class="num">{{ total }}</span> row{{ '' if total == 1 else 's' }}{% if filters.q or filters.project_id or filters.card or filters['from'] or filters.to or filters.status != 'all' or filters.hide_not_project %} match{% endif %}</span>
+    <span class="adm-status"><span class="adm-dot" aria-hidden="true"></span>{{ accounts }} account{{ '' if accounts == 1 else 's' }} in the company set · <span class="num">{{ unclaimed }}</span> unclaimed{% if conflicts %} · <a href="{{ url_for('admin_ledger_conflicts') }}">{{ conflicts }} to review</a>{% endif %} · <span class="num">{{ total }}</span> row{{ '' if total == 1 else 's' }}{% if filters.q or filters.project_id or filters.account or filters['from'] or filters.to or filters.status != 'all' or filters.hide_not_project %} match{% endif %}</span>
   </header>
 
   <div class="adm-wrap">
@@ -116,11 +116,14 @@
         <option value="{{ pid }}" {{ 'selected' if filters.project_id == pid else '' }}>{{ name }}</option>
         {% endfor %}
       </select>
-      <label for="adm-card" class="vis-hidden">Card</label>
-      <select id="adm-card" name="card">
-        <option value="">All cards</option>
-        {% for c in cards %}<option value="{{ c }}" {{ 'selected' if filters.card == c else '' }}>••{{ c }}</option>{% endfor %}
-        {% if filters.card and filters.card not in cards %}<option value="{{ filters.card }}" selected>••{{ filters.card }}</option>{% endif %}
+      {# Card / account (2026-12-03): every funding account seen on the
+         ledger — actuals.funding_options, keyed acct:<id> / card:<last4>
+         / pm:<method> (actuals.funding_filter_clause server-side). #}
+      <label for="adm-account" class="vis-hidden">Card / account</label>
+      <select id="adm-account" name="account" onchange="this.form.submit()">
+        <option value="">All cards / accounts</option>
+        {% for o in funding_opts %}<option value="{{ o.key }}" {{ 'selected' if filters.account == o.key else '' }}>{{ o.label }} ({{ o.count }})</option>{% endfor %}
+        {% if filters.account and filters.account not in (funding_opts | map(attribute='key') | list) %}<option value="{{ filters.account }}" selected>{{ filters.account }}</option>{% endif %}
       </select>
       <label for="adm-from" class="vis-hidden">From date</label>
       <input id="adm-from" type="date" name="from" value="{{ filters['from'] or '' }}" title="From date">
@@ -138,7 +141,7 @@
       <div class="adm-scroll">
         <div role="table" class="adm-table" aria-label="Company ledger">
           <div role="row" class="adm-row head">
-            <div class="cell">Date</div><div class="cell">Payee</div><div class="cell right">Amount</div><div class="cell">Account</div>
+            <div class="cell">Date</div><div class="cell">Payee</div><div class="cell right">Amount</div><div class="cell">Card / account</div>
             <div class="cell">Source</div><div class="cell">Claimed by</div><div class="cell">Line</div><div class="cell">Backup</div><div class="cell">QuickBooks id</div>
           </div>
           {% for r in rows %}
@@ -149,7 +152,7 @@
             <div class="cell num muted" title="{{ r.date }}">{{ r.date_short or '—' }}</div>
             <div class="cell"><span class="vendor ell">{{ r.vendor }}</span>{% if r.amount < 0 %}<span class="note">refund</span>{% endif %}</div>
             <div class="cell num right"><span class="amt {{ 'credit' if r.amount < 0 else '' }}">{{ '-' if r.amount < 0 else '' }}${{ '{:,.2f}'.format(r.amount|abs) }}</span></div>
-            <div class="cell num muted"><span class="ell" title="{{ r.account }}">{{ r.account or '' }}</span></div>
+            <div class="cell num muted"><span class="ell" title="{{ r.account }}">{{ (r.funding.short if r.funding else r.account) or '' }}</span></div>
             <div class="cell">
               {% if r.source == 'receipt' %}<span class="src receipt">Receipt</span>
               {% elif r.source in ('qbo_sync', 'reconciled') %}<span class="src">QBO</span>

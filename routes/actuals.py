@@ -26,7 +26,7 @@ from sqlalchemy import (func, text)
 from app import (app, _absorb_receipt_as_backup, _actuals_vendor_suggestions, _ai_clean_transaction, _ai_coa_taxonomy, _ai_known_vendors, _ai_match_batch, _ai_past_corrections, _ai_suggest_code_for_txn, _bg_run_all_scans, _clear_ai_code_suggestion, _delete_evidence_for_txns, _exclude_estimate_linked_txns_clause, _line_picker_groups, _log_activity, _parse_bank_csv, _require_project_role, _run_budget_mismatch_scan, _run_double_coded_scan, _run_duplicate_receipt_scan, _run_people_line_scan, _section_name, _signed_amount, _split_parent_id_set, _txn_is_split_parent, _validate_upload_file)
 from models import (Budget, BudgetLine, DocUpload, ProjectAccess, ProjectSheet, Transaction, TransactionDupDismissal, TransactionSplit, User, db)
 from actuals import (ClaimError, claim_for, pool_filter, pool_txn, release, mark_not_project,
-                     undismiss, pool_dismissal, dismissed_pool_rows, is_qbo_row)
+                     undismiss, pool_dismissal, dismissed_pool_rows, is_qbo_row, account_index)
 
 
 def _pool_txn_or_404(pid, tid):
@@ -599,7 +599,7 @@ def actuals_not_project_json(pid):
     for _t, _d in dismissed_pool_rows(pid):
         _t._pool_dismissal = _d
         rows.append(_t)
-    from actuals import signed_amount_value as _sav_np
+    from actuals import signed_amount_value as _sav_np, funding_account as _fa_np
     not_project, claimed_elsewhere = [], []
     for t in rows:
         not_project.append({
@@ -607,6 +607,7 @@ def actuals_not_project_json(pid):
             "vendor": t.vendor or '—',
             "amount": _sav_np(t.amount, t.is_expense),
             "card_last4": getattr(t, 'card_last4', None),
+            "funding": _fa_np(t),
             "source": t.source,
             "memo": (t.note or '')[:140] or (t.qbo_category or ''),
             "excluded": _txn_excluded_info(t)})
@@ -651,6 +652,7 @@ def actuals_line_transactions(pid, lid):
                     *([Transaction.id.notin_(list(_sp_parents))] if _sp_parents else []))
             .order_by(Transaction.txn_date.desc().nullslast(), Transaction.id.desc())
             .all())
+    from actuals import funding_account as _fa_lt
     out = []
     for t in txns:
         doc = DocUpload.query.get(t.doc_upload_id) if t.doc_upload_id else None
@@ -670,6 +672,7 @@ def actuals_line_transactions(pid, lid):
             "qbo_txn_id": t.qbo_txn_id,
             "account_code": t.account_code,
             "note": t.note,
+            "funding": _fa_lt(t),
         })
     # Split pieces landing on this line (parent has budget_line_id NULL).
     try:
@@ -695,6 +698,7 @@ def actuals_line_transactions(pid, lid):
                 "qbo_txn_id": pt.qbo_txn_id,
                 "account_code": line.account_code,
                 "note": sp.note or pt.note,
+                "funding": _fa_lt(pt),
             })
         out.sort(key=lambda r: ((r.get("date") or ""), -r["id"]), reverse=True)
     except Exception as _spe:
@@ -858,7 +862,8 @@ def actuals_line_ledger(pid, lid):
     # ignore credits (Cleanup D).
     from actuals import (row_counts_as_spend as _rcas_lg,
                          signed_amount_value as _sav_lg,
-                         split_sums_by_line as _ssbl_lg)
+                         split_sums_by_line as _ssbl_lg,
+                         funding_account as _fa_lg)
     _parents_lg = _split_parent_id_set(pid)
     # Split pieces coded to these lines (their parent has no line of its own).
     try:
@@ -901,6 +906,7 @@ def actuals_line_ledger(pid, lid):
                          and not t.not_project_expense
                          and getattr(t, 'backup_of_txn_id', None) is None),
             "backups": backups_by_target.get(t.id, []),
+            "funding": _fa_lg(t),
         })
 
     # Split pieces (Phase 2 splits): the parent charge has budget_line_id
@@ -936,6 +942,7 @@ def actuals_line_ledger(pid, lid):
                 "matched": pt.doc_upload_id is not None,
                 "awaiting": False,
                 "backups": backups_by_target.get(pt.id, []),
+                "funding": _fa_lg(pt),
             })
         out.sort(key=lambda r: ((r.get("date") or ""), r["id"]))
     except Exception as _spe:
@@ -1125,6 +1132,7 @@ def actuals_section_transactions(pid, code):
                     Transaction.source != 'invoice_split')
             .order_by(Transaction.txn_date.desc().nullslast(), Transaction.id.desc())
             .all())
+    from actuals import funding_account as _fa_sec
     out = []
     for t in txns:
         doc = DocUpload.query.get(t.doc_upload_id) if t.doc_upload_id else None
@@ -1144,6 +1152,7 @@ def actuals_section_transactions(pid, code):
             "qbo_txn_id": t.qbo_txn_id,
             "account_code": t.account_code,
             "note": t.note,
+            "funding": _fa_sec(t),
         })
     # Split pieces that target this SECTION (2026-11-04) count here like a
     # section-coded charge; each is listed with ITS amount.
@@ -1166,6 +1175,7 @@ def actuals_section_transactions(pid, code):
                 "doc_filename": (doc.filed_filename or doc.original_filename) if doc else None,
                 "qbo_txn_id": pt.qbo_txn_id, "account_code": code,
                 "note": sp.note or pt.note,
+                "funding": _fa_sec(pt),
             })
         out.sort(key=lambda r: ((r.get("date") or ""), r["id"]), reverse=True)
     except Exception as _spe:
@@ -3177,7 +3187,8 @@ def actuals_charge_candidates(pid, did):
     every unmatched charge (vendor / amount / date / last four) under
     `pool`. Read-only."""
     doc = DocUpload.query.filter_by(id=did, project_id=pid).first_or_404()
-    from actuals import match_candidates, open_charges, score_match, signed_amount_value
+    from actuals import (match_candidates, open_charges, score_match, signed_amount_value,
+                         funding_account as _fa_cc)
     try:
         limit = max(1, min(50, int(request.args.get('limit') or 8)))
     except (TypeError, ValueError):
@@ -3187,7 +3198,7 @@ def actuals_charge_candidates(pid, did):
     def _brief(t, s=None):
         return {"id": t.id, "vendor": t.vendor or '—', "date": (t.txn_date or '')[:10],
                 "amount": signed_amount_value(t.amount, t.is_expense),
-                "card_last4": t.card_last4, "source": t.source,
+                "card_last4": t.card_last4, "funding": _fa_cc(t), "source": t.source,
                 "qbo_txn_type": t.qbo_txn_type,
                 "assigned": bool(t.budget_line_id or t.account_code or getattr(t, 'has_splits', False)),
                 "confidence": (s or {}).get("confidence"), "reasons": (s or {}).get("reasons") or [],
@@ -3372,15 +3383,9 @@ def _dup_compare_row(pid, t, line_label, docs, users, qbo_names, payee_names):
         coding = f"{t.account_code} · {_N.get(t.account_code, '')} · section".replace(' ·  ·', ' ·')
     else:
         coding = ''
-    if t.card_last4:
-        card = '••' + t.card_last4
-    elif t.payment_method:
-        from actuals import PAYMENT_METHOD_LABELS
-        card = PAYMENT_METHOD_LABELS.get(t.payment_method, t.payment_method)
-    elif (t.qbo_txn_type or '') == 'BillPayment':
-        card = 'ACH'
-    else:
-        card = t.qbo_account_id and f"account {t.qbo_account_id}" or ''
+    # Card / account: ONE rule (actuals.funding_account, 2026-12-03).
+    from actuals import funding_account as _fa_cmp
+    card = _fa_cmp(t).get('label') or ''
     if doc is not None and t.match_status == 'confirmed':
         match = 'Receipt confirmed'
     elif doc is not None and t.match_status == 'suggested':
@@ -4415,6 +4420,8 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
 
     transactions, not_project, claimed_elsewhere = [], [], []
     matched_doc_ids = set()
+    from actuals import funding_account, funding_options
+    _acct_idx = account_index()
     try:
         _inbox_pool = open_receipts(pid)
     except Exception as _ope:
@@ -4512,6 +4519,9 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
             "amount": signed_amount_value(t.amount, t.is_expense),
             "is_expense": bool(t.is_expense),
             "card_last4": getattr(t, 'card_last4', None),
+            # Which card / account paid it (2026-12-03): ONE rule,
+            # actuals.funding_account — the Card / account column + filter.
+            "funding": funding_account(t, index=_acct_idx),
             "source": ('receipt' if t.source == 'doc_upload' else (t.source or 'manual_entry')),
             "memo": (t.note or '')[:140] or (t.qbo_category or ''),
             "qbo_category": t.qbo_category,
@@ -4583,6 +4593,7 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
                 r["suggested_charge"] = {"id": row["id"], "vendor": row["vendor"],
                                          "amount": row["amount"], "date": row["date"],
                                          "card_last4": row.get("card_last4"),
+                                         "funding": row.get("funding"),
                                          "confidence": _rs["confidence"],
                                          "reasons": _rs.get("reasons") or [],
                                          "strong": bool(_rs.get("strong"))}
@@ -4721,7 +4732,7 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
             "members": [{"id": r["id"], "date": r["date"], "vendor": r["vendor"],
                          "amount": r["amount"], "source": r["source"],
                          "qbo_txn_id": r.get("qbo_txn_id"), "qbo_txn_type": r.get("qbo_txn_type"),
-                         "card_last4": r.get("card_last4"),
+                         "card_last4": r.get("card_last4"), "funding": r.get("funding"),
                          "assigned_line": r.get("assigned_line"), "splits": r.get("splits") or [],
                          "receipt": r.get("receipt"), "has_backup": r.get("has_backup"),
                          "delete_mode": _ddm(next(m for m in _g["members"] if m.id == r["id"]))}
@@ -4763,6 +4774,9 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
                         "end_date": (budget.end_date.isoformat() if budget and budget.end_date else None)},
             "transactions": transactions, "receipts": receipts,
             "not_project": not_project,
+            # The Card / account filter list: every funding account seen in
+            # this project's pool, with a count (actuals.funding_options).
+            "funding_options": funding_options(transactions + not_project),
             "duplicates": duplicates, "voided": voided,
             "claimed_elsewhere": claimed_elsewhere,
             "conflicts_url": (url_for('admin_ledger_conflicts', pid=pid) if n_conflicts else None),

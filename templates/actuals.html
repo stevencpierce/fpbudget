@@ -28,9 +28,9 @@
     --aw-orange-soft: color-mix(in srgb, var(--orange) 14%, var(--bg-2));
     --aw-bar-bg: var(--bg-3); --aw-bar-fg: var(--text);
     --aw-bar-border: var(--border);
-    --aw-cols: 40px 84px minmax(180px, 1fr) 110px 74px 80px minmax(200px, 1fr) 160px;
+    --aw-cols: 40px 78px minmax(180px, 1fr) 102px 124px 80px minmax(190px, 1fr) 160px;
     --aw-rcols: 48px 80px minmax(160px, 1fr) 96px minmax(230px, 1.4fr) 300px;
-    --aw-ncols: 40px 84px minmax(180px, 1fr) 110px 74px 80px minmax(220px, 1.2fr) 170px;
+    --aw-ncols: 40px 78px minmax(180px, 1fr) 102px 124px 80px minmax(220px, 1.2fr) 170px;
     /* One horizontal grid for the header, the view chips, the filter bar
        and the table (owner's screenshot, Nov 4: uneven spacing): every
        block starts at --aw-gutter, the table's first cell text included
@@ -178,6 +178,12 @@
   @keyframes awflash { 0% { box-shadow: inset 0 0 0 2px var(--accent); } 100% { box-shadow: inset 3px 0 0 var(--accent); } }
   .aw-row .vendor { font-weight: 500; flex: 0 1 auto; min-width: 0; }
   .aw-row .sub { font-size: 11px; color: var(--text-muted); margin-left: 6px; overflow: hidden; text-overflow: ellipsis; flex: 0 100 auto; min-width: 0; }
+  /* Card / account (2026-12-03): the account on one line, how it left a
+     bank (ACH / Check #1041) in small type under it. */
+  .aw-row .aw-cell.fund, .aw-drow .aw-cell.fund { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; line-height: 1.2; padding: 0 8px; font-size: 12.5px; }
+  .aw-hrow .aw-cell.fund { padding: 0 8px; letter-spacing: .01em; }
+  .aw-row .aw-cell.fund .ell, .aw-drow .aw-cell.fund .ell { max-width: 100%; }
+  .aw-row .aw-cell.fund .fsub, .aw-drow .aw-cell.fund .fsub { font-size: 10.5px; color: var(--text-muted); opacity: .85; }
   .aw-row .amt { font-weight: 600; }
   .aw-row .amt.credit { color: var(--green); }
   .aw-row { position: relative; }
@@ -443,7 +449,7 @@
   .aw-dgrp .v { font-weight: 600; }
   .aw-dgrp .k { font-size: 12px; color: var(--text-muted); }
   .aw-dgrp .acts { margin-left: auto; display: flex; gap: 6px; }
-  .aw-drow { display: grid; grid-template-columns: 40px 76px minmax(170px, 1.1fr) 100px 64px 56px minmax(170px, 1fr) 250px; align-items: center; height: 40px;
+  .aw-drow { display: grid; grid-template-columns: 40px 76px minmax(170px, 1.1fr) 100px 100px 56px minmax(170px, 1fr) 250px; align-items: center; height: 40px;
              border-bottom: 1px solid var(--aw-row-border); background: var(--bg-2); }
   .aw-drow.keeper { background: var(--aw-green-soft); }
   .aw-drow .aw-cell { height: 40px; }
