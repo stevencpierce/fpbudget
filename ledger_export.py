@@ -48,7 +48,6 @@ def _line_text(ln):
 def build_ledger(pid):
     """{sheet name: [header, *rows]} for project `pid`."""
     import actuals
-    from actuals import PAYMENT_METHOD_LABELS
     from app import _split_parent_id_set, _po_live_line_totals
     import project_codes as pc
 
@@ -74,7 +73,8 @@ def build_ledger(pid):
         ev.setdefault(e.transaction_id, set()).add(e.doc_upload_id)
     doc_ids = {t.doc_upload_id for t in spend if t.doc_upload_id} | {d for s in ev.values() for d in s}
     docs = {d.id: d for d in DocUpload.query.filter(DocUpload.id.in_(doc_ids)).all()} if doc_ids else {}
-    payee_ids = {t.payee_id for t in spend if getattr(t, 'payee_id', None)}
+    payee_ids = ({t.payee_id for t in spend if getattr(t, 'payee_id', None)}
+                 | {t.paid_by_crew_member_id for t in spend if getattr(t, 'paid_by_crew_member_id', None)})
     payees = {c.id: c for c in CrewMember.query.filter(CrewMember.id.in_(payee_ids)).all()} if payee_ids else {}
     line_ids = {t.budget_line_id for t in spend if t.budget_line_id} | \
                {sp.budget_line_id for s in pieces.values() for sp in s if sp.budget_line_id}
@@ -123,8 +123,13 @@ def build_ledger(pid):
         payee, via = _payee(t, files)
         if not payee and parent is not None:
             payee, via = _payee(parent, files)
-        method = (PAYMENT_METHOD_LABELS.get(t.payment_method or '', '') if t.payment_method
-                  else (f"Card ••{t.card_last4}" if t.card_last4 else ''))
+        # Card / account: ONE rule (actuals.funding_account, 2026-12-03) —
+        # "Chase Ink ••1234", "Ops Checking ••1101 · Check #1041", "Cash".
+        method = actuals.funding_account(t).get('label') or ''
+        if t.paid_by_crew_member_id and t.payment_method in ('personal_card', 'cash', 'other'):
+            _pb = payees.get(t.paid_by_crew_member_id)
+            if _pb is not None:
+                method = f"{method} · {_pb.name}" if method else _pb.name
         base = {"ref": ref, "date": (t.txn_date or '')[:10], "payee": payee, "via": via,
                 "vendor": t.vendor or '', "method": method,
                 "qbo_type": src.qbo_txn_type or '', "qbo_id": src.qbo_txn_id or '',

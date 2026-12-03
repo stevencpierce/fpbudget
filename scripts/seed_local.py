@@ -319,6 +319,42 @@ def seed(db, models, budget_calc):
     t6.doc_upload_id = d3.id
     t6.match_status = "suggested"
     t6.match_confidence = Decimal("0.90")
+    # Funding accounts (2026-12-03): the QuickBooks account mirror — two
+    # cards and a bank — and every QuickBooks row's account. The 4417 card
+    # is Chase Ink (41), the 9023 card an Amex with a nickname (43), and
+    # every BillPayment left Ops Checking (42) by ACH, one by check #1041
+    # (Rare Medium). actuals.funding_account turns these into the Card /
+    # account column: "Chase Ink ••4417", "Steven's Amex ••9023",
+    # "Ops Checking ••1101 · ACH" / "· Check #1041".
+    db.session.add_all([
+        models.QBOAccount(qbo_account_id="41", name="Chase Ink", account_type="Credit Card",
+                          account_sub_type="CreditCard", acct_num_mask="4417", active=True,
+                          currency="USD", synced_at=now),
+        models.QBOAccount(qbo_account_id="42", name="Ops Checking", account_type="Bank",
+                          account_sub_type="Checking", acct_num_mask="1101", active=True,
+                          currency="USD", synced_at=now),
+        models.QBOAccount(qbo_account_id="43", name="Amex Business Platinum", account_type="Credit Card",
+                          account_sub_type="CreditCard", acct_num_mask="9023", active=True,
+                          currency="USD", nickname="Steven's Amex", synced_at=now),
+        models.QBOAccount(qbo_account_id="44", name="Accounts Payable (A/P)", account_type="Accounts Payable",
+                          account_sub_type="AccountsPayable", acct_num_mask=None, active=True,
+                          currency="USD", synced_at=now),
+    ])
+    for t in Transaction.query.filter(Transaction.qbo_txn_id.isnot(None)).all():
+        if t.qbo_txn_type == "BillPayment":
+            t.qbo_account_id, t.qbo_account_name = "42", "Ops Checking"
+            t.card_last4, t.payment_type = "1101", "Check"
+            if t.qbo_txn_id == "1300000330":
+                t.check_number = "1041"
+        elif t.card_last4 == "9023":
+            t.qbo_account_id, t.qbo_account_name, t.payment_type = "43", "Amex Business Platinum", "CreditCard"
+        else:
+            t.qbo_account_id, t.qbo_account_name, t.payment_type = "41", "Chase Ink", "CreditCard"
+            t.card_last4 = t.card_last4 or "4417"
+        if (t.account_code_name or '').startswith(("CC: ", "Bank · ")):
+            t.account_code_name = None
+    qc = models.QBOConnection.query.first()
+    qc.enabled_account_ids = json.dumps(["41", "42", "43"])
     db.session.commit()
     print(f"seeded project {p.id} budget {b.id}", flush=True)
     return p.id

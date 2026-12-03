@@ -26,6 +26,10 @@
   const A = AW.actions = AW.actions || {};
   const panel = $('aw-panel');
   const right = document.querySelector('.aw-right');
+  // " · Ink ••1234" for a brief line (the funding account — ONE rule,
+  // actuals.funding_account; the last four when the payload lacks it).
+  const fundText = t => (t.funding && t.funding.label) ? ' · ' + esc(t.funding.short || t.funding.label)
+    : (t.card_last4 ? ' · ••' + esc(t.card_last4) : '');
 
   // ── Candidate panel ──────────────────────────────────────────────────
   let P = { kind: null, id: null, data: null, q: '', loading: false };
@@ -80,7 +84,7 @@
     const l2 = [];
     if (isCharge) {
       l2.push(esc(shortDate(c.date)));
-      if (c.card_last4) l2.push('••' + esc(c.card_last4)); else if (c.qbo_txn_type === 'BillPayment') l2.push('ACH');
+      if (c.funding && c.funding.label) l2.push(esc(c.funding.short || c.funding.label)); else if (c.card_last4) l2.push('••' + esc(c.card_last4)); else if (c.qbo_txn_type === 'BillPayment') l2.push('ACH');
       if (c.assigned) l2.push('assigned');
     } else {
       l2.push(esc(shortDate(c.date)));
@@ -116,7 +120,7 @@
       head = 'Receipts that could back this charge';
       sub = 'Ranked by amount, date, vendor and card; unfiled inbox receipts included.';
       facts = `<div class="facts"><div style="min-width:0"><div class="ell" style="font-weight:600">${esc(t.vendor || 'Charge')}</div>
-        <div class="muted num" style="font-size:12px">${esc(shortDate(t.date))} · ${money(t.amount)}${t.card_last4 ? ' · ••' + esc(t.card_last4) : ''}</div></div></div>`;
+        <div class="muted num" style="font-size:12px">${esc(shortDate(t.date))} · ${money(t.amount)}${fundText(t)}</div></div></div>`;
     }
     const kind = P.kind === 'doc' ? 'charge' : 'receipt';
     let body = '';
@@ -243,7 +247,7 @@
           <a href="/docs/upload/${r.doc_id}/raw" target="_blank" rel="noopener"><img class="aw-thumb" src="${esc(r.thumb)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"></a>
           <div class="side"><span class="v">${esc(r.vendor || r.name)}</span><span class="m num">${esc(shortDate(r.date))} · ${r.amount != null ? money(r.amount) : '—'} · ${esc(r.name)}</span></div>
           <div class="arrow" aria-hidden="true">→</div>
-          <div class="side"><span class="v">${esc(t.vendor)}</span><span class="m num">${esc(shortDate(t.date))} · ${money(t.amount)}${t.card_last4 ? ' · ••' + esc(t.card_last4) : ''}${t.assigned_line ? ' · ' + esc(t.assigned_line.label) : ''}</span></div>
+          <div class="side"><span class="v">${esc(t.vendor)}</span><span class="m num">${esc(shortDate(t.date))} · ${money(t.amount)}${fundText(t)}${t.assigned_line ? ' · ' + esc(t.assigned_line.label) : ''}</span></div>
           <div class="why"><span class="pct">${pct(r.confidence)}${r.strong ? ' · strong' : ''}</span><span>${esc(why(r.reasons))}</span></div>
           <div class="acts"><button type="button" class="aw-btn sm${r.strong ? ' primary' : ''}" data-act="review-approve" data-tid="${t.id}">Approve</button><button type="button" class="aw-btn sm" data-act="review-reject" data-tid="${t.id}">Not a match</button></div>
         </div>`;
@@ -319,7 +323,7 @@
           <div class="aw-cell num muted">${esc(shortDate(m.date))}</div>
           <div class="aw-cell"><span class="vendor ell">${esc(m.vendor)}</span>${m.qbo_txn_id ? `<span class="sub">${esc(m.qbo_txn_type || 'QBO')} #${esc(m.qbo_txn_id)}</span>` : ''}</div>
           <div class="aw-cell num right amt">${money(m.amount)}</div>
-          <div class="aw-cell num muted">${m.card_last4 ? '••' + esc(m.card_last4) : (m.qbo_txn_type === 'BillPayment' ? 'ACH' : '')}</div>
+          <div class="aw-cell num muted fund">${AW.cardCell ? AW.cardCell(m) : (m.card_last4 ? '••' + esc(m.card_last4) : '')}</div>
           <div class="aw-cell">${srcChip(m.source)}</div>
           <div class="aw-cell">${tag} ${coded(m) ? `<span class="aw-chip solid"><span>${esc(coded(m))}</span></span>` : ''} ${bk}</div>
           <div class="aw-cell acts">${isK ? '' : `<button type="button" class="aw-btn sm danger" data-act="dup-delete" data-tid="${m.id}" data-keeper="${g.keeper_id}" data-key="${esc(g.key)}" title="${esc(mode)}">${m.delete_mode === 'merge' ? 'Move coding and delete' : 'Delete the extra'}</button>
@@ -336,7 +340,7 @@
           <div class="aw-cell num muted">${esc(shortDate(m.date))}</div>
           <div class="aw-cell"><span class="vendor ell">${esc(m.vendor)}</span>${m.qbo_txn_id ? `<span class="sub">${esc(m.qbo_txn_type || 'QBO')} #${esc(m.qbo_txn_id)}</span>` : ''}</div>
           <div class="aw-cell num right amt">${money(m.amount)}</div>
-          <div class="aw-cell num muted">${m.card_last4 ? '••' + esc(m.card_last4) : ''}</div>
+          <div class="aw-cell num muted fund">${AW.cardCell ? AW.cardCell(m) : (m.card_last4 ? '••' + esc(m.card_last4) : '')}</div>
           <div class="aw-cell">${srcChip(m.source)}</div>
           <div class="aw-cell"><span class="aw-badge red">Voided in QuickBooks</span> ${coded(m) ? `<span class="aw-chip solid"><span>${esc(coded(m))}</span></span>` : ''} ${m.receipt ? '<span class="aw-flag green">Receipt</span>' : ''}</div>
           <div class="aw-cell acts"><button type="button" class="aw-btn sm" data-act="recover" data-tid="${m.id}" title="Keep it anyway — back to the pool">Keep it</button>

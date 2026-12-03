@@ -23,9 +23,15 @@ Routes:
   POST /admin/ledger/conflicts/different {txn_id}  payee differs → keep it
   POST /admin/ledger/release            {txn_id}  release to unclaimed +
                                         unmatch receipt (any claimed row)
-  GET  /admin/qbo-accounts              the company account set page
+  GET  /admin/qbo-accounts              the company account set page — the
+                                        qbo_account MIRROR (2026-12-03): name,
+                                        nickname, type, last four, enabled
+                                        for sync, charges on it
   GET  /admin/qbo-accounts.json
   POST /admin/qbo-accounts              {account_ids:[...]}
+  POST /admin/qbo-accounts/refresh      pull the mirror from QuickBooks now
+  POST /admin/qbo-accounts/<aid>/nickname {nickname}  name an account
+                                        ("Steven's Amex") — used in every label
 
 See routes/__init__.py for the module pattern (plain @app.route on the
 same app object, imported at the bottom of app.py).
@@ -284,30 +290,76 @@ def admin_ledger_conflict_different():
 
 # ── Company QuickBooks account set ─────────────────────────────────────────
 
-def _accounts_payload():
+def _accounts_payload(refresh=False):
+    """The account mirror (models.QBOAccount) with, per account, whether it
+    is in the company account set and how many charges carry it. The
+    mirror is filled from QuickBooks on the first visit (or on Refresh);
+    after that this page never waits on QuickBooks. Accounts Payable rows
+    are shown (a BillPayment can reference one) but cannot be pulled —
+    the sync reads bank and card accounts."""
+    from sqlalchemy import func
+    from models import QBOAccount, Transaction
+    import qbo_sync
     conn = QBOConnection.query.first()
-    if not conn or not conn.refresh_token:
-        return {"connected": False, "accounts": [], "enabled": [],
-                "error": "QuickBooks not connected."}
+    connected = bool(conn and conn.refresh_token)
     enabled = set()
+    if conn is not None:
+        try:
+            enabled = {str(x) for x in (json.loads(conn.enabled_account_ids or "[]") or [])}
+        except Exception:
+            enabled = set()
+    err = None
+    refreshed = None
     try:
-        enabled = {str(x) for x in (json.loads(conn.enabled_account_ids or "[]") or [])}
+        have = QBOAccount.query.count()
     except Exception:
-        enabled = set()
-    from qbo_sync import list_qbo_accounts
-    accts, err = [], None
+        db.session.rollback()
+        have = 0
+    if connected and (refresh or not have):
+        try:
+            before = {str(a.qbo_account_id) for a in QBOAccount.query.all()}
+            qbo_sync.refresh_account_mirror(conn, db)
+            db.session.commit()
+            after = {str(a.qbo_account_id) for a in QBOAccount.query.all()}
+            refreshed = {"new": len(after - before), "total": len(after)}
+            if not after:
+                err = "QuickBooks returned no bank, credit-card or payable accounts."
+        except Exception as e:
+            db.session.rollback()
+            logging.exception("[qbo] account mirror refresh failed")
+            err = f"Could not refresh the accounts from QuickBooks: {e}"
+    counts = {}
     try:
-        accts = list_qbo_accounts(conn, db)
-        for a in accts:
-            a["enabled"] = str(a["id"]) in enabled
-        accts.sort(key=lambda a: (0 if a.get("type") == "Bank" else 1, (a.get("name") or "").lower()))
-    except Exception as e:
-        logging.exception("[qbo] list_qbo_accounts failed")
-        err = f"Could not list accounts: {e}"
-    return {"connected": True, "accounts": accts, "enabled": sorted(enabled), "error": err,
-            "sync_through": conn.sync_through,
-            "last_synced": conn.last_synced.isoformat(timespec='minutes') if conn.last_synced else None,
-            "last_cdc_sync": conn.last_cdc_sync.isoformat(timespec='minutes') if conn.last_cdc_sync else None}
+        for aid, n in (db.session.query(Transaction.qbo_account_id, func.count(Transaction.id))
+                       .filter(Transaction.qbo_account_id.isnot(None))
+                       .group_by(Transaction.qbo_account_id).all()):
+            counts[str(aid)] = int(n or 0)
+    except Exception:
+        db.session.rollback()
+    accts = []
+    for a in QBOAccount.query.all():
+        t = (a.account_type or '')
+        accts.append({"id": str(a.qbo_account_id), "name": a.name or f"Account #{a.qbo_account_id}",
+                      "nickname": a.nickname or '', "type": t, "sub_type": a.account_sub_type or '',
+                      "mask": a.acct_num_mask or '', "active": (a.active is not False),
+                      "currency": a.currency or '',
+                      "enabled": str(a.qbo_account_id) in enabled,
+                      "pullable": t in qbo_sync.PULL_ACCOUNT_TYPES,
+                      "charges": counts.get(str(a.qbo_account_id), 0),
+                      "synced_at": a.synced_at.isoformat(timespec='minutes') if a.synced_at else None})
+    _order = {"Bank": 0, "Credit Card": 1, "Accounts Payable": 2}
+    accts.sort(key=lambda a: (_order.get(a["type"], 9), 0 if a["active"] else 1, (a["nickname"] or a["name"]).lower()))
+    # Charges whose account the mirror does not know (an account outside the
+    # types mirrored, or deleted in QuickBooks): listed so nothing is hidden.
+    known = {a["id"] for a in accts}
+    unknown = [{"id": aid, "charges": n} for aid, n in counts.items() if aid not in known]
+    synced = [a["synced_at"] for a in accts if a["synced_at"]]
+    return {"connected": connected, "accounts": accts, "enabled": sorted(enabled), "error": err,
+            "unknown": sorted(unknown, key=lambda u: -u["charges"]),
+            "mirror_synced_at": (max(synced) if synced else None), "refreshed": refreshed,
+            "sync_through": (conn.sync_through if conn else None),
+            "last_synced": (conn.last_synced.isoformat(timespec='minutes') if conn and conn.last_synced else None),
+            "last_cdc_sync": (conn.last_cdc_sync.isoformat(timespec='minutes') if conn and conn.last_cdc_sync else None)}
 
 
 @app.route("/admin/qbo-accounts", methods=["GET"])
@@ -351,3 +403,55 @@ def admin_qbo_accounts_save():
     except Exception:
         pass
     return jsonify({"ok": True, "count": len(cleaned)})
+
+
+@app.route("/admin/qbo-accounts/refresh", methods=["POST"])
+@login_required
+@admin_hub_required_403
+def admin_qbo_accounts_refresh():
+    """Pull the account mirror from QuickBooks now (upsert, never delete;
+    nicknames kept). QuickBooks is never written."""
+    d = _accounts_payload(refresh=True)
+    if not d["connected"]:
+        return jsonify({"ok": False, "error": "QuickBooks not connected."}), 400
+    if d.get("error"):
+        return jsonify({"ok": False, "error": d["error"], **{k: v for k, v in d.items() if k != 'error'}}), 502
+    try:
+        _log_activity(action='sync', entity_type='qbo_accounts', entity_id=0,
+                      entity_label='QuickBooks accounts',
+                      after=d.get("refreshed") or {},
+                      note=f"QuickBooks account mirror refreshed: {len(d['accounts'])} account"
+                           f"{'s' if len(d['accounts']) != 1 else ''}")
+    except Exception:
+        pass
+    return jsonify({"ok": True, **d})
+
+
+@app.route("/admin/qbo-accounts/<aid>/nickname", methods=["POST"])
+@login_required
+@admin_required_403
+def admin_qbo_account_nickname(aid):
+    """{nickname} — a person's name for the account ("Steven's Amex"); it
+    names the account in every Card / account label from now on. Blank
+    clears it (the QuickBooks name shows again)."""
+    from models import QBOAccount
+    from actuals import invalidate_account_index
+    a = db.session.get(QBOAccount, str(aid))
+    if a is None:
+        return jsonify({"error": "Unknown account."}), 404
+    body = _body()
+    nick = (str(body.get("nickname") or "")).strip()[:80] or None
+    before = a.nickname
+    if nick != before:
+        a.nickname = nick
+        db.session.commit()
+        invalidate_account_index()
+        try:
+            _log_activity(action='update', entity_type='qbo_account', entity_id=0,
+                          entity_label=(a.name or f"Account #{a.qbo_account_id}")[:120],
+                          field_changes={"nickname": [before, nick]},
+                          note=f"QuickBooks account “{a.name}” named “{nick}”" if nick
+                               else f"QuickBooks account “{a.name}”: nickname cleared")
+        except Exception:
+            pass
+    return jsonify({"ok": True, "id": str(a.qbo_account_id), "nickname": a.nickname or ''})

@@ -308,9 +308,15 @@ RAW = [
 def test_05_sync_vendors_mirrors_links_and_watermarks(ctx):
     calls = []
 
+    # The server time must be inside the CDC window of TODAY (a fixed
+    # Nov 2 2026 stamp made the second pull a full pull again once 30
+    # days had passed — found 2026-12-03).
+    _server = datetime.utcnow().replace(microsecond=0) - timedelta(days=1)
+    _mark = _server - timedelta(minutes=5)
+
     def fake_fetch(conn, db_, since):
         calls.append(since)
-        return list(RAW), datetime(2026, 11, 2, 12, 0, 0)
+        return list(RAW), _server
 
     with ctx["app"].app_context():
         db.session.add_all([CrewMember(name="Twin Name", kind="vendor", is_vendor=True, active=True),
@@ -335,13 +341,13 @@ def test_05_sync_vendors_mirrors_links_and_watermarks(ctx):
             "a W-2 employee is never auto-linked by name (Wrapbook's, not a vendor)"
         assert QBOVendor.query.count() == 5
         assert QBOVendor.query.get("55").active is False
-        assert conn.vendor_cdc_since == datetime(2026, 11, 2, 11, 55, 0)
+        assert conn.vendor_cdc_since == _mark
         # the charge that carried EntityRef 77 now attributes to Mara once linked
         # (attribution of already-synced rows happens on the next project sync
         # or on an explicit link; sync_vendors itself touches no transaction)
         assert Transaction.query.get(S["t_9002"]).payee_id is None
         r2 = qbo_sync.sync_vendors(conn, db, fetch=fake_fetch)
-        assert r2["mode"] == 'cdc' and calls[-1] == datetime(2026, 11, 2, 11, 55, 0)
+        assert r2["mode"] == 'cdc' and calls[-1] == _mark
         assert r2["linked"] == 0 and r2["refreshed"] == 2
 
 

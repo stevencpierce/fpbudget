@@ -291,6 +291,20 @@
     const cls = ({ QuickBooks: 'qbo', Receipt: 'rcpt', Invoice: 'inv', Manual: 'man', CSV: 'csv' })[label] || 'man';
     return `<span class="fpd-src ${cls}">${esc(label)}</span>`;
   }
+  // Which card / account paid it (2026-12-03): the server's funding
+  // account (actuals.funding_account — ONE rule): "Chase Ink ••1234",
+  // "Ops Checking ••1101 · Check #1041", "Accounts Payable", "Cash · Sam
+  // Rivera" (who paid, on a typed row). Older payloads fall back to the
+  // last four / payment method.
+  function fundingText(t) {
+    const f = t.funding;
+    let s = (f && f.label) ? esc(f.label)
+      : (t.card_last4 ? '••' + esc(t.card_last4) : (t.payment_method_label ? esc(t.payment_method_label) : ''));
+    if (!s && t.account) s = 'account ' + esc(t.account);
+    if (t.paid_by) s += (s ? ' · ' : '') + esc(t.paid_by);
+    return s || '<span class="fpd-muted">—</span>';
+  }
+
   function kv(k, v) { return v == null || v === '' ? '' : `<dt>${esc(k)}</dt><dd>${v}</dd>`; }
 
   function render() {
@@ -315,7 +329,7 @@
       <dl class="fpd-kv">
         ${t.ref ? kv('Reference', `<strong>${esc(t.ref)}</strong>`) : ''}
         ${kv('Date', esc(t.date || '—'))}
-        ${kv('Card / account', t.card_last4 ? '••' + esc(t.card_last4) + (t.account ? ` · account ${esc(t.account)}` : '') : (t.payment_method_label ? esc(t.payment_method_label) + (t.paid_by ? ' · ' + esc(t.paid_by) : '') : (t.account ? 'account ' + esc(t.account) : '')))}
+        ${kv('Card / account', fundingText(t))}
         ${t.qbo ? kv('QuickBooks', `${esc(t.qbo.payee || '—')} · ${esc(t.qbo.type || '')} <span class="fpd-muted">#${esc(t.qbo.id)}</span>${t.qbo.category ? ` · <span class="fpd-muted">${esc(t.qbo.category)}</span>` : ''}`) : ''}
         ${kv('Payee', t.payee ? `<a href="${esc(t.payee.url)}">${esc(t.payee.name)}</a>${t.payee.via ? ` <span class="fpd-muted">· via ${esc(t.payee.via)}</span>` : ''}` : '<span class="fpd-muted">Not linked</span>')}
         ${t.memo ? kv('Memo', esc(t.memo)) : ''}

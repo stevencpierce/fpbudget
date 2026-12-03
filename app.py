@@ -29284,6 +29284,24 @@ def _web_worker_essential_columns():
                 "  ON project_sheet (project_code) WHERE project_code IS NOT NULL",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_transaction_ref "
                 "  ON \"transaction\" (ref_project_id, ref_seq) WHERE ref_seq IS NOT NULL",
+                # Funding account (2026-12-03, alembic 0031 — mirrored per
+                # CLAUDE.md): the QuickBooks account mirror and the payment
+                # facts on a charge. Read through actuals.funding_account.
+                """CREATE TABLE IF NOT EXISTS qbo_account (
+                     qbo_account_id   VARCHAR(40) PRIMARY KEY,
+                     name             VARCHAR(200),
+                     account_type     VARCHAR(60),
+                     account_sub_type VARCHAR(60),
+                     acct_num_mask    VARCHAR(8),
+                     active           BOOLEAN,
+                     currency         VARCHAR(8),
+                     nickname         VARCHAR(80),
+                     synced_at        TIMESTAMP,
+                     updated_at       TIMESTAMP
+                   )""",
+                "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS qbo_account_name VARCHAR(200)",
+                "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20)",
+                "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS check_number VARCHAR(20)",
                 # analyzer_batch (audit H7, alembic 0002) was only ever created
                 # by db.create_all() in preDeploy — which ran against sqlite —
                 # so a worker that rehydrates a doc batch after a recycle
@@ -38893,6 +38911,7 @@ import routes.actuals_detail  # noqa: E402,F401
 import routes.docs_relink  # noqa: E402,F401
 import routes.hidden_coded  # noqa: E402,F401
 import routes.project_setup  # noqa: E402,F401
+import routes.funding_backfill  # noqa: E402,F401
 
 
 if __name__ == "__main__":

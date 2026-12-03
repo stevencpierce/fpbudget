@@ -1898,9 +1898,11 @@ def build_line_picker_options(groups):
     return out
 
 
+# account = the funding label (actuals.funding_account: "Chase Ink ••1234",
+# "Ops Checking ••1101 · ACH"); account_kind = card | bank | ap | cash | other.
 ADMIN_POOL_CSV_COLUMNS = ("date", "vendor", "amount", "card_last4", "account", "source",
                           "project", "line", "backup", "status",
-                          "qbo_txn_id", "qbo_txn_type", "payment_method", "id")
+                          "qbo_txn_id", "qbo_txn_type", "payment_method", "account_kind", "id")
 
 
 def admin_pool_csv(rows):
@@ -1925,7 +1927,9 @@ def admin_pool_csv(rows):
             r.get("project") or '', r.get("line") or '', r.get("backup") or '',
             status,
             r.get("qbo_txn_id") or '', r.get("qbo_txn_type") or '',
-            r.get("payment_method") or '', r.get("id") or '',
+            r.get("payment_method") or '',
+            ((r.get("funding") or {}).get("kind") if isinstance(r.get("funding"), dict) else '') or '',
+            r.get("id") or '',
         ])
     return buf.getvalue()
 
@@ -4093,7 +4097,8 @@ def merge_duplicate_into(keeper, extra, splits=(), evidence=()):
         keeper.match_source = getattr(extra, 'match_source', None)
         moved += ['doc_upload_id', 'match_status']
     for f in ('no_charge_reason', 'payment_method', 'paid_by_crew_member_id',
-              'payee_id', 'payee_source', 'activated_at', 'card_last4'):
+              'payee_id', 'payee_source', 'activated_at', 'card_last4',
+              'qbo_account_name', 'payment_type', 'check_number'):
         if getattr(extra, f, None) and not getattr(keeper, f, None):
             setattr(keeper, f, getattr(extra, f))
             moved.append(f)
@@ -4120,6 +4125,7 @@ TXN_SNAPSHOT_FIELDS = ('project_id', 'source', 'vendor', 'amount', 'is_expense',
                        'card_last4', 'note', 'account_code', 'account_code_name',
                        'budget_line_id', 'doc_upload_id', 'match_status', 'match_confidence',
                        'match_source', 'qbo_txn_id', 'qbo_txn_type', 'qbo_account_id',
+                       'qbo_account_name', 'payment_type', 'check_number',
                        'qbo_category', 'qbo_entity_ref', 'not_project_expense',
                        'no_charge_reason', 'payment_method', 'paid_by_crew_member_id',
                        'payee_id', 'payee_source', 'claim_conflict', 'claim_conflict_reason',
@@ -4214,13 +4220,15 @@ def reporting_threshold_rows():
 def is_card_payment(txn):
     """Card vs non-card for 1099 purposes: card payments are reported by the
     card network on a 1099-K, so only NON-card money counts toward the
-    1099-NEC floor. A row is card when payment_method is company_card or
-    personal_card, or when payment_method is unset and the row carries a
-    card_last4 (a synced card charge)."""
+    1099-NEC floor. ONE rule (2026-12-03): the row's funding account
+    (funding_account) is a card — payment_method company_card /
+    personal_card on a typed row, the QuickBooks account's type on a
+    synced row (a bank ACH that carries the bank's last four is NOT a
+    card), else a bare card_last4 on a receipt row."""
     pm = getattr(txn, 'payment_method', None)
     if pm:
         return pm in CARD_PAYMENT_METHODS
-    return bool(getattr(txn, 'card_last4', None))
+    return funding_account(txn).get('kind') == 'card'
 
 
 def txn_year(txn):
@@ -5357,3 +5365,330 @@ def compare_columns(rows, keeper_id, keeper_reason, index=None):
     return {"fields": [{"key": k, "label": lbl} for k, lbl in COMPARE_FIELDS],
             "columns": cols, "diff": diff, "same_payee": same, "payee_note": note,
             "keeper_id": keeper_id, "keeper_reason": keeper_reason}
+
+
+# ── Funding account — which card / bank account paid this (2026-12-03) ─────
+# Owner (Dec 3): "our transactions are coming in, but there's no card data
+# or account data on most of them … hard to figure out what goes where."
+# A QuickBooks row carries the account the money moved on as qbo_account_id;
+# the qbo_account MIRROR (models.QBOAccount, refreshed by every
+# qbo_sync.sync_company) names it. funding_account(txn) is the ONE rule
+# that turns a row into "Chase Ink ••1234" / "Ops Checking ••1101 · Check
+# #1041" / "Accounts Payable" — read by the Actuals Card / account column
+# and filter, the detail window, the company ledger and its CSV, the
+# budget drill-down, ledger.json and the 1099 card test (is_card_payment).
+# account_code_name is the COA line name and never an account string.
+
+FUNDING_KINDS = ('card', 'bank', 'ap', 'cash', 'other')
+
+# payment_method (a typed / receipt row) → kind
+_PM_KIND = {'company_card': 'card', 'personal_card': 'card', 'cash': 'cash',
+            'check': 'bank', 'ach': 'bank', 'other': 'other'}
+# QuickBooks AccountType → kind
+_ACCT_TYPE_KIND = {'credit card': 'card', 'bank': 'bank', 'accounts payable': 'ap'}
+# Legacy "CC: 1234" / "Acct: 1234" the sync stuffed into account_code_name
+# before 2026-12-03 — read until the Maintenance backfill clears it.
+_LEGACY_ACCT_RE = _re.compile(r'^\s*(CC|Acct)\s*:?\s*(\d{4})?\s*$', _re.I)
+_LAST4_RE = _re.compile(r'(\d{4})\D*$')
+# A name longer than this shows its last word in a narrow column ("Chase
+# Ink" → "Ink ••4417", "Ops Checking" → "Checking ••1101"); a short or
+# one-word name is kept whole. The full label is always on hover.
+_SHORT_NAME_MAX = 8
+
+
+def last4_from_name(name):
+    """The trailing four digits of an account name ("Chase Ink 8432",
+    "Amex ••1005", "Checking - 1101") or None."""
+    m = _LAST4_RE.search(str(name or ''))
+    return m.group(1) if m else None
+
+
+def _short_account_name(name):
+    """The short form of an account name for a narrow column: the whole
+    name when it is short, else its last word (Chase Ink → Ink, Amex
+    Business Platinum → Platinum)."""
+    n = (name or '').strip()
+    if len(n) <= _SHORT_NAME_MAX:
+        return n
+    words = [w for w in _re.split(r'\s+', n) if w]
+    return words[-1] if words else n
+
+
+def account_index(refresh=False):
+    """{qbo_account_id: mirror dict} for this request (cached on flask.g;
+    invalidate_account_index after a write). Outside an app context it is
+    empty. Fail-open: an unreadable table is an empty index."""
+    try:
+        from flask import g, has_app_context
+    except Exception:
+        return {}
+    if not has_app_context():
+        return {}
+    if not refresh:
+        cached = g.get('_fp_account_index')
+        if cached is not None:
+            return cached
+    try:
+        from qbo_sync import account_meta_from_mirror
+        idx = account_meta_from_mirror(db)
+    except Exception as e:
+        log.warning("[funding] account mirror unavailable (treated as empty): %s", e)
+        idx = {}
+    g._fp_account_index = idx
+    return idx
+
+
+def invalidate_account_index():
+    try:
+        from flask import g, has_app_context
+        if has_app_context():
+            g.pop('_fp_account_index', None)
+    except Exception:
+        pass
+
+
+def _bank_suffix(payment_type, check_number, qbo_txn_type):
+    """How money left a bank account: a check number when there is one,
+    else ACH for a bank-feed payment (QuickBooks files those as PaymentType
+    Check with no number, and every BillPayment from a bank with no check
+    is an electronic payment)."""
+    if check_number:
+        return f"Check #{check_number}"
+    pt = (payment_type or '').strip().lower()
+    if pt == 'cash':
+        return 'Cash'
+    if pt == 'check' or (qbo_txn_type == 'BillPayment'):
+        return 'ACH'
+    return None
+
+
+def funding_account(txn, index=None):
+    """THE rule: which card / bank account paid this row. `txn` is a
+    Transaction or a dict with its fields. Returns a dict, never None:
+
+      kind      card | bank | ap | cash | other | None (unknown)
+      name      the account's name (its nickname when a person set one)
+      last4     the account's last four, or None
+      suffix    'ACH' / 'Check #1041' / 'Cash' on a bank payment, else None
+      account   "Chase Ink ••1234" — the account alone (the filter groups
+                by this; no suffix)
+      label     the full text: account + " · " + suffix, "Accounts Payable",
+                "Cash", "Company card ••1234"; '' when nothing is known
+      short     a narrow-column form: "Ink ••1234 · ACH" (full name when it
+                is short); short_account is the same without the suffix
+      key       the filter key: acct:<qbo id> | card:<last4> | pm:<method>
+      account_id  the QuickBooks account id when the row has one
+
+    Source order — a QuickBooks row (qbo_txn_id / qbo_account_id):
+      1. the mirror by qbo_account_id (name, type, last four; nickname wins)
+      2. else the AccountRef name the sync captured (qbo_account_name)
+      3. else the legacy "CC: 1234" / "Acct: 1234" in account_code_name
+         (until the backfill clears it)
+      4. else the row's card_last4 / the entity type (a BillPayment is a
+         bank payment)
+    A receipt / manual / CSV row: payment_method (+ card_last4), else
+    card_last4 alone. `index` overrides the mirror (pure unit tests)."""
+    g = (txn.get if isinstance(txn, dict) else (lambda k, d=None: getattr(txn, k, d)))
+    idx = index if index is not None else account_index()
+    kind = name = last4 = None
+    nickname = None
+    acct_id = g('qbo_account_id')
+    acct_id = str(acct_id) if acct_id not in (None, '') else None
+    pm = (g('payment_method') or '').strip().lower() or None
+    payment_type = g('payment_type')
+    check_number = g('check_number')
+    qtype = g('qbo_txn_type')
+    row_last4 = (g('card_last4') or '').strip() or None
+    is_qbo = bool(g('qbo_txn_id') or acct_id)
+    key = None
+    if is_qbo:
+        meta = (idx or {}).get(acct_id) if acct_id else None
+        if meta:
+            kind = _ACCT_TYPE_KIND.get((meta.get('type') or '').strip().lower(), 'other')
+            name = meta.get('name') or None
+            nickname = (meta.get('nickname') or '').strip() or None
+            last4 = (meta.get('mask') or '').strip() or last4_from_name(name) or row_last4
+        else:
+            raw = (g('qbo_account_name') or '').strip() or None
+            if raw:
+                name = raw
+                last4 = last4_from_name(raw) or row_last4
+                low = raw.lower()
+                if 'payable' in low:
+                    kind = 'ap'
+                elif (payment_type or '').lower() == 'creditcard' or 'card' in low or 'amex' in low or 'visa' in low:
+                    kind = 'card'
+                elif (payment_type or '').lower() in ('check', 'cash') or qtype == 'BillPayment' \
+                        or 'checking' in low or 'savings' in low or 'bank' in low:
+                    kind = 'bank'
+                else:
+                    kind = 'other'
+            else:
+                legacy = _LEGACY_ACCT_RE.match(g('account_code_name') or '') if not g('account_code') else None
+                if legacy:
+                    kind = 'card' if legacy.group(1).lower() == 'cc' else 'bank'
+                    last4 = legacy.group(2) or row_last4
+                elif row_last4 and (payment_type or '').lower() != 'check':
+                    kind = 'card'
+                    last4 = row_last4
+                elif qtype == 'BillPayment' or (payment_type or '').lower() in ('check', 'cash'):
+                    kind = 'bank' if (payment_type or '').lower() != 'cash' else 'cash'
+                    last4 = row_last4
+        if acct_id:
+            key = f"acct:{acct_id}"
+        elif last4:
+            key = f"card:{last4}"
+    else:
+        if pm:
+            kind = _PM_KIND.get(pm, 'other')
+            name = PAYMENT_METHOD_LABELS.get(pm, pm.replace('_', ' ').capitalize())
+            last4 = row_last4 if kind == 'card' else None
+            key = f"pm:{pm}" + (f":{last4}" if last4 else '')
+        elif row_last4:
+            kind = 'card'
+            last4 = row_last4
+            key = f"card:{last4}"
+    shown = nickname or name
+    if kind == 'ap':
+        account = shown or 'Accounts Payable'
+        suffix = None
+    elif kind == 'cash':
+        account = shown or 'Cash'
+        suffix = None
+    elif kind in ('card', 'bank'):
+        base = shown or ('Card' if kind == 'card' else ('Bank' if is_qbo else 'Account'))
+        if not shown and last4 and not pm:
+            # No name known: a card reads as its familiar "••4417"; a bank
+            # says so ("Bank ••1101") because the digits alone read as a card.
+            account = f"••{last4}" if kind == 'card' else f"{base} ••{last4}"
+        else:
+            account = f"{base} ••{last4}" if last4 else base
+        suffix = _bank_suffix(payment_type, check_number, qtype) if (kind == 'bank' and is_qbo) else None
+    elif kind == 'other':
+        account = shown or 'Other'
+        suffix = None
+    else:
+        account, suffix = '', None
+    label = (f"{account} · {suffix}" if (account and suffix) else account)
+    if kind in ('card', 'bank') and shown and len(shown) > _SHORT_NAME_MAX:
+        sb = _short_account_name(shown)
+        short_account = f"{sb} ••{last4}" if last4 else sb
+    else:
+        short_account = account
+    short = short_account + (f" · {suffix}" if (short_account and suffix) else '')
+    return {"kind": kind, "name": shown, "last4": last4, "suffix": suffix,
+            "account": account, "label": label, "short": short,
+            "short_account": short_account, "key": key, "account_id": acct_id}
+
+
+def funding_options(rows, index=None):
+    """The Card / account filter list: one entry per funding account seen
+    in `rows` (Transactions or dicts; a dict may already carry `funding`),
+    with its label and count, cards first then banks, by name. Rows with
+    no known account are left out (the filter's "All" shows them)."""
+    seen = {}
+    for r in rows:
+        f = r.get('funding') if isinstance(r, dict) else None
+        if not isinstance(f, dict):
+            f = funding_account(r, index=index)
+        if not f.get('key') or not f.get('account'):
+            continue
+        e = seen.get(f['key'])
+        if e is None:
+            seen[f['key']] = {"key": f['key'], "label": f['account'], "kind": f['kind'], "count": 1}
+        else:
+            e["count"] += 1
+    order = {'card': 0, 'bank': 1, 'ap': 2, 'cash': 3, 'other': 4, None: 5}
+    return sorted(seen.values(), key=lambda e: (order.get(e['kind'], 5), (e['label'] or '').lower()))
+
+
+def funding_filter_clause(key):
+    """The SQLAlchemy filter for one filter key (the company ledger page
+    filters server-side): acct:<id> → qbo_account_id, card:<last4> →
+    card_last4, pm:<method>[:<last4>] → payment_method (+ card_last4).
+    None for an unknown key (no filter)."""
+    k = (key or '').strip()
+    if k.startswith('acct:') and k[5:]:
+        return Transaction.qbo_account_id == k[5:]
+    if k.startswith('card:') and k[5:]:
+        return Transaction.card_last4 == k[5:]
+    if k.startswith('pm:') and k[3:]:
+        parts = k[3:].split(':', 1)
+        c = Transaction.payment_method == parts[0]
+        if len(parts) > 1 and parts[1]:
+            c = db.and_(c, Transaction.card_last4 == parts[1])
+        return c
+    return None
+
+
+def _legacy_account_string(txn):
+    """The pre-2026-12-03 "CC: 1234" / "Acct: 1234" the sync stuffed into
+    account_code_name on an UNCODED QuickBooks row — (kind, last4) or None."""
+    if getattr(txn, 'account_code', None):
+        return None
+    m = _LEGACY_ACCT_RE.match(getattr(txn, 'account_code_name', None) or '')
+    if not m:
+        return None
+    return ('card' if m.group(1).lower() == 'cc' else 'bank'), m.group(2)
+
+
+def funding_backfill(apply=False, index=None):
+    """Admin → Maintenance → "Backfill card / account on charges"
+    (2026-12-03). For every QuickBooks row:
+      • card_last4 NULL → the funding account's last four (the mirror's
+        AcctNum / name digits, else the AccountRef name the sync kept, else
+        the legacy "CC: 1234" string)
+      • qbo_account_name NULL → the mirror's name
+      • account_code_name holding a legacy "CC: …" / "Acct: …" on a row
+        with NO account_code → cleared (that column is the COA name)
+    Preview (apply=False) counts per account; Run writes and returns the
+    same counts. Idempotent: a second run finds nothing. Nothing is
+    deleted and no coded row's COA name is touched."""
+    idx = index if index is not None else account_index()
+    per = {}
+    totals = {"rows": 0, "last4_set": 0, "named": 0, "legacy_cleared": 0, "unresolved": 0}
+
+    def _bucket(key, label, kind):
+        b = per.get(key)
+        if b is None:
+            b = per[key] = {"key": key, "label": label, "kind": kind, "rows": 0,
+                            "last4_set": 0, "named": 0, "legacy_cleared": 0, "unresolved": 0}
+        return b
+
+    q = (Transaction.query
+         .filter(Transaction.qbo_txn_id.isnot(None))
+         .order_by(Transaction.id))
+    for t in q.all():
+        f = funding_account(t, index=idx)
+        aid = t.qbo_account_id
+        meta = (idx or {}).get(str(aid)) if aid else None
+        key = f.get('key') or (f"acct:{aid}" if aid else 'none')
+        b = _bucket(key, f.get('account') or (f"QuickBooks account #{aid}" if aid else 'No account on the row'),
+                    f.get('kind'))
+        b["rows"] += 1; totals["rows"] += 1
+        legacy = _legacy_account_string(t)
+        last4 = ((meta or {}).get('mask') or last4_from_name((meta or {}).get('name'))
+                 or last4_from_name(t.qbo_account_name) or (legacy[1] if legacy else None))
+        touched = False
+        if not (t.card_last4 or '').strip() and last4:
+            b["last4_set"] += 1; totals["last4_set"] += 1; touched = True
+            if apply:
+                t.card_last4 = last4
+        elif not (t.card_last4 or '').strip() and not meta and not t.qbo_account_name and not legacy:
+            b["unresolved"] += 1; totals["unresolved"] += 1
+        if not (t.qbo_account_name or '').strip() and (meta or {}).get('name'):
+            b["named"] += 1; totals["named"] += 1; touched = True
+            if apply:
+                t.qbo_account_name = (meta['name'] or '')[:200]
+        if legacy:
+            b["legacy_cleared"] += 1; totals["legacy_cleared"] += 1; touched = True
+            if apply:
+                t.account_code_name = None
+        if apply and touched:
+            pass
+    if apply:
+        db.session.flush()
+    order = {'card': 0, 'bank': 1, 'ap': 2, 'cash': 3, 'other': 4, None: 5}
+    accounts = sorted(per.values(), key=lambda b: (order.get(b['kind'], 5), (b['label'] or '').lower()))
+    return {"dry_run": not apply, "accounts": accounts, **totals,
+            "mirror_accounts": len(idx or {})}

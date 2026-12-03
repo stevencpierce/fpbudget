@@ -687,3 +687,90 @@ def test_same_person_links_the_loan_out_from_the_detail_window(seeded):
     _reload_ws(page, pid)
     expect(page.locator("#aw-table .aw-row[data-tid]", has_text="Two Foot Shuffle").first).to_contain_text(
         "Danielle Miller · via Two Foot Shuffle LLC")
+
+
+# ── Card / account: the funding account on every row (2026-12-03) ─────────
+
+def test_card_account_column_filter_and_detail(seeded):
+    """The seeded QuickBooks rows sit on two cards and a bank (the
+    qbo_account mirror): the Card / account column reads "Chase Ink ••4417"
+    / "Steven's Amex ••9023" / "Ops Checking ••1101 · ACH", the filter lists
+    every account seen with a count and narrows the rows, and the detail
+    window's Card / account line carries the same label (ONE rule,
+    actuals.funding_account)."""
+    page, pid = seeded
+    _reload_ws(page, pid, "unclaimed")
+    page.wait_for_selector("#aw-table .aw-row[data-tid]")
+    expect(page.locator("#aw-table .aw-hrow")).to_contain_text("Card / account")
+    rows = page.locator("#aw-table .aw-row[data-tid]")
+    total = rows.count()
+    assert total >= 5
+    # the column shows the short form ("Ink ••4417"); the full label is on hover
+    expect(page.locator("#aw-table .aw-row[data-tid]", has_text="Ink ••4417").first).to_be_visible()
+    expect(page.locator("#aw-table .aw-row[data-tid] .aw-cell [title='Chase Ink ••4417']").first).to_be_visible()
+    bank = page.locator("#aw-table .aw-row[data-tid]", has_text="Checking ••1101")
+    assert bank.count() >= 1
+    expect(bank.first).to_contain_text("ACH")
+    # the filter: every account seen, with its count, grouped without the method
+    sel = page.locator("#aw-card")
+    labels = sel.locator("option").all_text_contents()
+    assert labels[0].startswith("All cards"), labels
+    assert any(l.startswith("Chase Ink ••4417 (") for l in labels), labels
+    assert any(l.startswith("Ops Checking ••1101 (") for l in labels), labels
+    assert not any("ACH" in l or "Check #" in l for l in labels), "the filter groups by account, not by method"
+    take_step_screenshot(page, "actuals-ws-card-account")
+    sel.select_option("acct:42")
+    page.wait_for_timeout(300)
+    narrowed = page.locator("#aw-table .aw-row[data-tid]")
+    assert 0 < narrowed.count() < total
+    for i in range(narrowed.count()):
+        expect(narrowed.nth(i)).to_contain_text("Checking ••1101")
+    sel.select_option("")
+    page.wait_for_timeout(300)
+    assert page.locator("#aw-table .aw-row[data-tid]").count() == total
+    # the detail window shows the full label with the check number
+    row = page.locator("#aw-table .aw-row[data-tid]", has_text="Rare Medium")
+    if row.count() == 0:
+        _reload_ws(page, pid, "assigned")
+        row = page.locator("#aw-table .aw-row[data-tid]", has_text="Rare Medium")
+    assert row.count() >= 1, "the seeded Rare Medium check payment"
+    row.first.hover()
+    row.first.locator('[data-act="detail"]').first.click()
+    det = page.locator("#fpd")
+    page.wait_for_selector("#fpd:not([hidden]) .fpd-kv")
+    expect(det.locator(".fpd-kv")).to_contain_text("Card / account")
+    expect(det.locator(".fpd-kv")).to_contain_text("Ops Checking ••1101 · Check #1041")
+    take_step_screenshot(page, "actuals-ws-card-account-detail")
+    page.keyboard.press("Escape")
+
+
+def test_qbo_accounts_page_lists_the_mirror(seeded):
+    """Admin → QuickBooks accounts: the mirror with name, nickname, type,
+    last four and charge counts; a nickname renames the account's charges."""
+    page, pid = seeded
+    page.goto(f"{BASE_URL}/admin/qbo-accounts", wait_until="networkidle")
+    page.wait_for_selector("#qa-list .qa-acct")
+    rows = page.locator("#qa-list .qa-acct")
+    assert rows.count() >= 3
+    ink = page.locator("#qa-list .qa-acct[data-aid='41']")
+    expect(ink).to_contain_text("Chase Ink")
+    expect(ink.locator(".m")).to_have_text("••4417")
+    assert int(ink.locator(".c").inner_text()) >= 3
+    expect(page.locator("#qa-list .qa-acct[data-aid='43'] .qa-nick")).to_have_value("Steven's Amex")
+    expect(page.locator("#qa-list .qa-acct[data-aid='44'] .qa-cb")).to_be_disabled()
+    take_step_screenshot(page, "admin-qbo-accounts")
+    # a nickname on the bank, then its charges read by it; cleared again after
+    nick = page.locator("#qa-list .qa-acct[data-aid='42'] .qa-nick")
+    nick.fill("Ops bank")
+    nick.press("Enter")
+    page.wait_for_timeout(800)
+    expect(page.locator("#qa-list .qa-acct[data-aid='42'] .st")).to_have_text(re.compile("Saved|^$"))
+    try:
+        _reload_ws(page, pid, "unclaimed")
+        expect(page.locator("#aw-table .aw-row[data-tid]", has_text="Ops bank ••1101").first).to_be_visible()
+    finally:
+        page.goto(f"{BASE_URL}/admin/qbo-accounts", wait_until="networkidle")
+        nick = page.locator("#qa-list .qa-acct[data-aid='42'] .qa-nick")
+        nick.fill("")
+        nick.press("Enter")
+        page.wait_for_timeout(800)

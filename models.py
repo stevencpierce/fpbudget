@@ -245,6 +245,21 @@ class Transaction(db.Model):
     qbo_txn_type    = db.Column(db.String(20), nullable=True)   # Purchase | Deposit
     qbo_account_id  = db.Column(db.String(50), nullable=True)
     qbo_category    = db.Column(db.String(200), nullable=True)
+    # Funding account (2026-12-03; alembic 0031 + the essential pass). The
+    # bank / card / AP account the money moved on is `qbo_account_id` →
+    # the qbo_account mirror (QBOAccount); these three are what the sync
+    # payload said about it, kept on the row so a charge still reads when
+    # the mirror lacks its account:
+    #   qbo_account_name  the AccountRef name QuickBooks sent ("Chase Ink")
+    #   payment_type      Purchase.PaymentType / BillPayment.PayType
+    #                     (CreditCard | Check | Cash)
+    #   check_number      CheckPayment.CheckNum
+    # Read ONLY through actuals.funding_account(txn) — the ONE rule for
+    # "which card / account paid this" (label, last four, kind).
+    # account_code_name is the COA line name and nothing else.
+    qbo_account_name = db.Column(db.String(200), nullable=True)
+    payment_type     = db.Column(db.String(20), nullable=True)
+    check_number     = db.Column(db.String(20), nullable=True)
 
     # ── Company ledger (2026-11-03) ─────────────────────────────────────
     # ONE row per QuickBooks transaction for the whole company.
@@ -469,6 +484,30 @@ class QBOVendor(db.Model):
     sync_token      = db.Column(db.String(20), nullable=True)
     qbo_updated_at  = db.Column(db.DateTime, nullable=True)   # MetaData.LastUpdatedTime
     synced_at       = db.Column(db.DateTime, nullable=True)
+
+
+class QBOAccount(db.Model):
+    """Mirror of ONE QuickBooks Account that money moves on — a bank, a
+    credit card or an Accounts Payable account (2026-12-03; alembic 0031 +
+    the essential pass). Written only by qbo_sync.refresh_account_mirror
+    (every sync_company, and Admin → QuickBooks accounts → Refresh);
+    upserted, never deleted, never written back to QuickBooks. It is the
+    source actuals.funding_account reads to turn a charge's qbo_account_id
+    into "Chase Ink ••1234". `nickname` is the one field a person edits
+    here ("Steven's Amex"); when set it names the account in every label.
+    `acct_num_mask` is the last four of AcctNum when QuickBooks has it,
+    else the trailing digits of the name."""
+    __tablename__ = "qbo_account"
+    qbo_account_id   = db.Column(db.String(40), primary_key=True)
+    name             = db.Column(db.String(200), nullable=True)
+    account_type     = db.Column(db.String(60), nullable=True)    # Bank | Credit Card | Accounts Payable
+    account_sub_type = db.Column(db.String(60), nullable=True)
+    acct_num_mask    = db.Column(db.String(8), nullable=True)
+    active           = db.Column(db.Boolean, nullable=True)
+    currency         = db.Column(db.String(8), nullable=True)
+    nickname         = db.Column(db.String(80), nullable=True)
+    synced_at        = db.Column(db.DateTime, nullable=True)
+    updated_at       = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class CategoryMapping(db.Model):

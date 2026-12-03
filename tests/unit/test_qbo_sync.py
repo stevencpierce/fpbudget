@@ -94,17 +94,51 @@ def test_extracted_identity_fields():
     assert r["txn_date"] == "2026-10-12"
     assert r["vendor"] == "Lyft"
     assert r["qbo_category"] == "Travel"
-    assert r["account_name"] == "CC: 8432"
+    # Funding facts (2026-12-03): the account's name and last four from the
+    # mirror, the payment type from the record — never a "CC: 8432" string.
+    assert r["qbo_account_name"] == "Chase Ink"
+    assert r["card_last4"] == "8432"
+    assert r["payment_type"] == "CreditCard"
+    assert r["check_number"] is None
+    assert "account_name" not in r
 
 
-def test_bank_account_display_tag():
-    r = _extract_txn_fields(_purchase(), "Purchase", "7", ACCT_META)
-    assert r["account_name"] == "Acct: 1101"
+def test_bank_account_last_four_and_check():
+    r = _extract_txn_fields(_purchase(PaymentType="Check", CheckPayment={"CheckNum": "1041"}),
+                            "Purchase", "7", ACCT_META)
+    assert r["qbo_account_name"] == "Ops Checking"
+    assert r["card_last4"] == "1101"
+    assert r["payment_type"] == "Check"
+    assert r["check_number"] == "1041"
 
 
 def test_unknown_account_falls_back_to_ref_name():
     r = _extract_txn_fields(_purchase(), "Purchase", "999", ACCT_META)
-    assert r["account_name"] == "Chase Ink"
+    assert r["qbo_account_name"] == "Chase Ink"
+    assert r["card_last4"] is None            # no digits in the name, no mirror row
+
+
+def test_unknown_account_name_digits_become_last_four():
+    p = _purchase(AccountRef={"value": "999", "name": "Chase Ink 8432"})
+    r = _extract_txn_fields(p, "Purchase", "999", ACCT_META)
+    assert r["card_last4"] == "8432"
+
+
+def test_bill_payment_funding_ref_and_pay_type():
+    from qbo_sync import funding_ref
+    bp = {"Id": "77", "TxnDate": "2026-10-05", "TotalAmt": 2200.0,
+          "VendorRef": {"name": "Gear House"}, "PayType": "Check",
+          "CheckPayment": {"CheckNum": "1042", "BankAccountRef": {"value": "7", "name": "Ops Checking"}}}
+    assert funding_ref(bp, "BillPayment") == ("7", "Ops Checking")
+    r = _extract_txn_fields(bp, "BillPayment", "7", ACCT_META)
+    assert r["payment_type"] == "Check" and r["check_number"] == "1042" and r["card_last4"] == "1101"
+    cc = {"Id": "78", "TxnDate": "2026-10-05", "TotalAmt": 10.0, "PayType": "CreditCard",
+          "CreditCardPayment": {"CCAccountRef": {"value": "41", "name": "Chase Ink"}}}
+    assert funding_ref(cc, "BillPayment") == ("41", "Chase Ink")
+    ap = {"Id": "79", "TxnDate": "2026-10-05", "TotalAmt": 10.0, "APAccountRef": {"value": "33", "name": "Accounts Payable (A/P)"}}
+    assert funding_ref(ap, "BillPayment") == ("33", "Accounts Payable (A/P)")
+    assert funding_ref({"DepositToAccountRef": {"value": "7", "name": "Ops Checking"}}, "Deposit") == ("7", "Ops Checking")
+    assert funding_ref({}, "Purchase") == (None, None)
 
 
 def test_missing_id_returns_none():

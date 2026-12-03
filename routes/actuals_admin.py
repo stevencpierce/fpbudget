@@ -368,9 +368,16 @@ def _admin_pool_query_params():
     # The pre-ledger checkbox names still work.
     if status not in LEDGER_STATUSES:
         status = 'unclaimed' if _flag('hide_claimed') else 'all'
+    # account = a funding filter key (acct:<id> | card:<last4> | pm:<method>,
+    # actuals.funding_filter_clause); card = the legacy last-four alias.
+    _acct = (a.get('account') or '').strip()[:60] or None
+    _card = (a.get('card') or '').strip()[:8] or None
+    if _card and not _acct:
+        _acct = f"card:{_card}"
     return {"q": (a.get('q') or '').strip()[:120],
             "project_id": _int('project_id', 0) or None,
-            "card": (a.get('card') or '').strip()[:8] or None,
+            "card": _card,
+            "account": _acct,
             "from": (a.get('from') or '').strip()[:10] or None,
             "to": (a.get('to') or '').strip()[:10] or None,
             "status": status,
@@ -384,7 +391,7 @@ def _admin_pool_rows(p):
     (there is one row per QuickBooks transaction company-wide now).
     Returns (rows, total, project_names)."""
     from sqlalchemy import or_, and_
-    from actuals import signed_amount_value
+    from actuals import signed_amount_value, funding_filter_clause
     from models import ExpenseEvidence
     # Every top-level money row: electronic + hand-typed, plus receipt-born
     # rows once activated into an expense; never split children or backup rows.
@@ -409,8 +416,10 @@ def _admin_pool_rows(p):
     if p["hide_not_project"]:
         q = q.filter(or_(Transaction.not_project_expense.is_(None),
                          Transaction.not_project_expense == False))    # noqa: E712
-    if p["card"]:
-        q = q.filter(Transaction.card_last4 == p["card"])
+    if p.get("account"):
+        _fc = funding_filter_clause(p["account"])
+        if _fc is not None:
+            q = q.filter(_fc)
     if p["from"]:
         q = q.filter(Transaction.txn_date >= p["from"])
     if p["to"]:
@@ -447,6 +456,8 @@ def _admin_pool_rows(p):
         lines = {l.id: l for l in BudgetLine.query.filter(BudgetLine.id.in_(list(line_ids))).all()}
     project_names = {pp.id: pp.name for pp in ProjectSheet.query.all()}
     from budget_calc import FP_COA_NAMES as _COA
+    from actuals import funding_account, account_index
+    _acct_idx = account_index()
     rows = []
     for t in txns:
         has_splits = t.id in split_parent_ids
@@ -461,28 +472,18 @@ def _admin_pool_rows(p):
         backup = ('backup' if (t.id in evidence_ids or (t.doc_upload_id and t.match_status == 'confirmed'))
                   else 'reason' if getattr(t, 'no_charge_reason', None)
                   else 'none')
-        # The bank / card account the money moved on: the card's last four,
-        # else the QuickBooks account display string the sync stored on an
-        # uncoded row ("CC: 1234"), else the payment method / entity type.
-        if t.card_last4:
-            account = f"••{t.card_last4}"
-        elif t.qbo_txn_id and not (t.budget_line_id or t.account_code) and (t.account_code_name or '').strip():
-            account = (t.account_code_name or '')[:40]
-        elif getattr(t, 'payment_method', None):
-            account = (t.payment_method or '').replace('_', ' ').capitalize()
-        elif t.qbo_txn_type == 'BillPayment':
-            account = 'Bank · bill payment'
-        elif t.qbo_txn_type:
-            account = t.qbo_txn_type
-        else:
-            account = ''
+        # The card / bank account the money moved on: ONE rule,
+        # actuals.funding_account (2026-12-03) — "Chase Ink ••1234",
+        # "Ops Checking ••1101 · ACH", "Accounts Payable", "Cash".
+        funding = funding_account(t, index=_acct_idx)
+        account = funding.get('label') or ''
         claimer = t.project_id
         rows.append({
             "id": t.id,
             "qbo_txn_id": t.qbo_txn_id, "qbo_txn_type": t.qbo_txn_type,
             "date": (t.txn_date or '')[:10], "vendor": t.vendor or '—',
             "amount": signed_amount_value(t.amount, t.is_expense),
-            "card_last4": t.card_last4, "account": account,
+            "card_last4": t.card_last4, "account": account, "funding": funding,
             "source": ('receipt' if t.source == 'doc_upload' else (t.source or 'manual_entry')),
             "project_id": claimer, "project": (project_names.get(claimer) if claimer else None),
             "row_project_id": t.project_id,
@@ -558,6 +559,23 @@ def admin_transactions_page():
     _first = (ProjectSheet.query.filter(ProjectSheet.status == 'active')
               .order_by(ProjectSheet.name).first())
     net = round(sum(float(r.get("amount") or 0) for r in rows), 2)
+    # The Card / account filter: every funding account seen on the ledger
+    # (actuals.funding_options over the whole company ledger, one pass).
+    from actuals import funding_options, funding_account as _fa_opts, account_index as _ai_opts
+    try:
+        _idx = _ai_opts()
+        _opt_rows = (Transaction.query
+                     .with_entities(Transaction.qbo_txn_id, Transaction.qbo_account_id,
+                                    Transaction.qbo_account_name, Transaction.card_last4,
+                                    Transaction.payment_method, Transaction.payment_type,
+                                    Transaction.check_number, Transaction.qbo_txn_type,
+                                    Transaction.account_code, Transaction.account_code_name)
+                     .filter(Transaction.backup_of_txn_id.is_(None),
+                             Transaction.source != 'invoice_split').all())
+        funding_opts = funding_options([{"funding": _fa_opts(r._asdict(), index=_idx)} for r in _opt_rows])
+    except Exception as _foe:
+        logging.warning(f"[admin/transactions] funding options failed: {_foe}")
+        funding_opts = funding_options(rows)
     cards = sorted({r["card_last4"] for r in rows if r.get("card_last4")})
     _mon = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
     _this_year = str(datetime.utcnow().year)
@@ -572,7 +590,8 @@ def admin_transactions_page():
                            filters=p, projects=projects, accounts=accounts,
                            unclaimed=unclaimed, conflicts=conflicts,
                            pool_pid=(_first.id if _first else None),
-                           statuses=LEDGER_STATUSES, net=net, cards=cards)
+                           statuses=LEDGER_STATUSES, net=net, cards=cards,
+                           funding_opts=funding_opts)
 
 
 # ═══ Phase 5 — Reconcile with QuickBooks (Maintenance tool, 2026-11-03) ═══

@@ -115,11 +115,14 @@
       const flagTag = r.flagged ? '<span class="ll-flag" title="Has an unresolved flag">⚠</span>' : '';
       const waitTag = r.awaiting
         ? '<span title="Awaiting payment — no bank charge reconciled yet" style="font-size:.68rem;color:#e0c060;margin-left:4px">⏳</span>' : '';
+      // Which card / account paid it (2026-12-03, actuals.funding_account — ONE rule).
+      const fundTag = (r.funding && r.funding.label)
+        ? '<span class="ll-fund" title="' + _esc(r.funding.label) + '" style="font-size:.68rem;color:var(--text-muted);margin-left:6px;white-space:nowrap">' + _esc(r.funding.short || r.funding.label) + '</span>' : '';
       html += '<tr class="ll-row' + (r._idx === _sel ? ' is-sel' : '') + '" data-tid="' + r.id
         + '" data-rowidx="' + r._idx + '">'
         + '<td style="color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap">'
           + _esc(r.date || '—') + '</td>'
-        + '<td>' + _esc(r.vendor || '—') + splitTag + flagTag + waitTag + '</td>'
+        + '<td>' + _esc(r.vendor || '—') + splitTag + flagTag + waitTag + fundTag + '</td>'
         + '<td class="ll-doc-cell">' + docCell + '</td>'
         + '<td class="ll-num' + (amtNeg ? ' ll-amt-neg' : '') + '">'
           + (amtNeg ? '↩ ' : '') + (r.amount != null ? _money(r.amount) : '—') + '</td>'
