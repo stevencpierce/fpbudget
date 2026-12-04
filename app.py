@@ -4818,7 +4818,7 @@ def project_new():
     # it is awarded (INTAKE_WRAP_HANDOFF, 2026-11-23). Dates help, never
     # required.
     p = ProjectSheet(name=name, client_name=client_name, stage='estimate',
-                     start_date=start_date, end_date=end_date)
+                     start_date=start_date, end_date=end_date, folder_at_award=True)
     db.session.add(p)
     db.session.flush()
     # Generate unique Dropbox folder slug and provision the folder tree
@@ -5240,6 +5240,74 @@ def _stamped_dest(root, p):
     return f"{root}/{_date.today().strftime('%Y-%m-%d')}_{p.dropbox_folder}"
 
 
+def _rename_folder_at_award(p, shorthand=None):
+    """At Award, a NEW project's folder takes its code + shorthand —
+    "GH-2609_CLIBURN 26" (Steven, Cliburn 2025 wrap, 2026-12-04). Only when
+    `folder_at_award` is set (projects created from then on); an older
+    project's folder is never renamed. Goes through _move_project_folder,
+    so every stored path follows. Does NOT commit. Returns the move result,
+    or None when there is nothing to do."""
+    import project_codes as _pc
+    if not getattr(p, 'folder_at_award', None) or not p.project_code or not p.dropbox_folder:
+        return None
+    if (p.dropbox_root or '').strip() or (p.status or 'active') != 'active':
+        return None                      # moved by wrap / archive: leave it
+    new_slug = _pc.award_folder_name(p.project_code, shorthand or p.name)
+    if not new_slug:
+        return None
+    if new_slug.lower() == (p.dropbox_folder or '').lower():
+        p.folder_at_award = False
+        return None
+    taken = ProjectSheet.query.filter(ProjectSheet.dropbox_folder == new_slug,
+                                      ProjectSheet.id != p.id).first()
+    if taken:
+        return {'ok': False, 'error': f'another project already uses the folder {new_slug}'}
+    old_slug = p.dropbox_folder
+    mv = _move_project_folder(p, _project_dbx_root(new_slug), autorename=False,
+                              new_slug=new_slug, why='award folder name')
+    if mv.get('ok'):
+        p.folder_at_award = False
+        try:
+            _log_activity(action='update', entity_type='project', entity_id=p.id,
+                          entity_label=p.name, project_id=p.id,
+                          before={'dropbox_folder': old_slug},
+                          after={'dropbox_folder': p.dropbox_folder,
+                                 'dropbox_paths_remapped': mv.get('remapped')},
+                          note=f'Folder renamed at Award: {old_slug} → {p.dropbox_folder}')
+        except Exception:
+            pass
+    return mv
+
+
+@app.after_request
+def _award_folder_after_request(resp):
+    """The automatic Award (first Working budget, project_codes' flush hook)
+    cannot call Dropbox inside a flush, so it notes the project and the
+    folder is renamed here, once the request's own work is committed.
+    Fail-open: a problem leaves the flag set and Project setup offers the
+    rename again."""
+    try:
+        pids = db.session.info.pop('fp_awarded_pids', None)
+    except Exception:
+        pids = None
+    if not pids:
+        return resp
+    try:
+        db.session.rollback()            # only committed state from here
+        for pid in sorted(pids):
+            p = db.session.get(ProjectSheet, pid)
+            if p is not None and p.folder_at_award and p.project_code:
+                _rename_folder_at_award(p)
+                db.session.commit()
+    except Exception:
+        logging.exception("[award folder] rename after automatic Award failed")
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+    return resp
+
+
 @app.route("/projects/<int:pid>/rename", methods=["POST"])
 @login_required
 def project_rename(pid):
@@ -5498,7 +5566,7 @@ def _duplicate_worker(flask_app, job_id, src_pid, new_name, include_data, user_i
             src_name = src_p.name
             # 1. Create the new ProjectSheet
             new_p = ProjectSheet(name=new_name, client_name=src_p.client_name, status='active',
-                                 stage='estimate')
+                                 stage='estimate', folder_at_award=True)
             db.session.add(new_p)
             db.session.flush()
 
@@ -29320,6 +29388,9 @@ def _web_worker_essential_columns():
                 "ALTER TABLE project_sheet ADD COLUMN IF NOT EXISTS end_date DATE",
                 "ALTER TABLE project_sheet ADD COLUMN IF NOT EXISTS awarded_at TIMESTAMP",
                 "ALTER TABLE project_sheet ADD COLUMN IF NOT EXISTS ref_seq_last INTEGER",
+                # Folder renamed to code + shorthand at Award, new projects
+                # only (2026-12-04, alembic 0033).
+                "ALTER TABLE project_sheet ADD COLUMN IF NOT EXISTS folder_at_award BOOLEAN",
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS ref_project_id INTEGER",
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS ref_seq INTEGER",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_project_sheet_code "

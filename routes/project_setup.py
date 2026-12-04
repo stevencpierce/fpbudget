@@ -22,7 +22,8 @@ from datetime import datetime
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
-from app import app, maintenance_required, _log_activity, _require_project_role, _user_project_role
+from app import (app, maintenance_required, _log_activity, _require_project_role,
+                 _user_project_role, _rename_folder_at_award)
 from models import db, Budget, ProjectSheet
 import project_codes as pc
 
@@ -81,7 +82,8 @@ def project_setup(pid):
         is_super_admin=getattr(current_user, 'role', None) == 'super_admin',
         start=start, end=p.end_date or b_end, initials=initials,
         suggested_code=suggested, to_number=pc.eligible_count(pid),
-        holdings=pc.estimate_holdings(pid))
+        holdings=pc.estimate_holdings(pid),
+        folder_short=pc.folder_shorthand(p.name))
 
 
 @app.route("/projects/<int:pid>/setup/preview.json")
@@ -119,8 +121,39 @@ def project_setup_award(pid):
     _log(p, before, f'Awarded "{p.name}" as {p.project_code}'
          + (f'; numbered {n} expense{"s" if n != 1 else ""}' if n else ''))
     db.session.commit()
+    folder = _folder_flash(p, request.form.get('folder_name'))
     flash(f"Awarded as {p.project_code}."
-          + (f" {n} expense{'s' if n != 1 else ''} numbered." if n else ''), 'success')
+          + (f" {n} expense{'s' if n != 1 else ''} numbered." if n else '') + folder, 'success')
+    return _redirect(pid)
+
+
+def _folder_flash(p, shorthand):
+    """Rename a new project's folder to code + shorthand and say so.
+    Fail-open: the Award stands; Project setup offers the rename again."""
+    try:
+        mv = _rename_folder_at_award(p, (shorthand or '').strip() or None)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return " The Dropbox folder was not renamed; try again from Project setup."
+    if mv is None:
+        return ''
+    if mv.get('ok'):
+        return f" Dropbox folder is now {p.dropbox_folder}."
+    return f" The Dropbox folder was not renamed ({mv.get('error')}); try again from Project setup."
+
+
+@app.route("/projects/<int:pid>/setup/folder", methods=["POST"])
+@login_required
+def project_setup_folder(pid):
+    """Retry / adjust the Award folder rename (new projects only)."""
+    _require_project_role(pid, 'owner')
+    p = ProjectSheet.query.get_or_404(pid)
+    if not (p.folder_at_award and p.project_code):
+        flash("This project's folder is not renamed at Award.", 'error')
+        return _redirect(pid)
+    msg = _folder_flash(p, request.form.get('folder_name')).strip()
+    flash(msg or "Nothing to rename.", 'success' if 'is now' in msg else 'error')
     return _redirect(pid)
 
 

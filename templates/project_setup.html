@@ -71,7 +71,13 @@
         <label>Production start<input type="date" name="start_date" value="{{ start.isoformat() if start else '' }}" required></label>
         <label>End (optional)<input type="date" name="end_date" value="{{ end.isoformat() if end else '' }}"></label>
         <label>Project code<input name="code" value="{{ suggested_code or '' }}" placeholder="GH-2609" id="ps-code"></label>
+        {% if project.folder_at_award %}
+        <label>Folder shorthand<input name="folder_name" value="{{ folder_short }}" maxlength="40" style="text-transform:uppercase"></label>
+        {% endif %}
       </div>
+      {% if project.folder_at_award %}
+      <p class="ps-note">At Award the Dropbox folder is renamed to code + shorthand, e.g. <b>{{ suggested_code or 'GH-2609' }}_{{ folder_short }}</b>. Every stored document path follows.</p>
+      {% endif %}
       <p class="ps-note" id="ps-preview">
         {% if suggested_code %}Will be <b class="ps-code">{{ suggested_code }}</b>{% endif %}{% if to_number %} · {{ to_number }} coded expense{{ '' if to_number == 1 else 's' }} will be numbered, oldest first{% endif %}.
         The code is frozen once numbers exist.
@@ -118,6 +124,17 @@
   </div>
   {% endif %}
   {% endif %}
+  {% endif %}
+  {% if can_edit and project.folder_at_award and project.project_code and project.status == 'active' %}
+  <div class="ps-card" id="ps-folder">
+    <h2>Dropbox folder</h2>
+    <p class="ps-note">Still named <b>{{ project.dropbox_folder }}</b>. Rename it to the project code + shorthand.</p>
+    <form method="POST" action="{{ url_for('project_setup_folder', pid=project.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="ps-form"><label>Folder shorthand<input name="folder_name" value="{{ folder_short }}" maxlength="40" style="text-transform:uppercase"></label></div>
+      <div class="ps-acts"><button type="submit" class="pay-btn">Rename folder</button></div>
+    </form>
+  </div>
   {% endif %}
   {% if can_edit %}
   {# Archive (Cliburn wrap, 2026-12-04): reversible, never a delete. Uncoded

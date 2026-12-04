@@ -161,6 +161,11 @@ class ProjectSheet(db.Model):
     end_date        = db.Column(db.Date, nullable=True)
     awarded_at      = db.Column(db.DateTime, nullable=True)
     ref_seq_last    = db.Column(db.Integer, nullable=True)
+    # A project created from 2026-12-04 on: at Award its Dropbox folder is
+    # renamed to code + shorthand ("GH-2609_CLIBURN 26") — app.
+    # _rename_folder_at_award. NULL = an older project, never renamed.
+    # Cleared once renamed (alembic 0033 + the essential pass).
+    folder_at_award = db.Column(db.Boolean, nullable=True)
 
     # ── QBO sync state (added 2026-04-30 cutover) ──────────────────────
     # Per-project subset of QBOConnection.enabled_account_ids. Empty

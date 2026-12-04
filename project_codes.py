@@ -207,6 +207,28 @@ def award(p, initials, start_date, end_date=None, code=None):
     return assign_ref_numbers(p.id)
 
 
+# ── Folder name at Award (new projects, 2026-12-04) ──────────────────────
+
+_BAD_FOLDER_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def folder_shorthand(text):
+    """The shorthand half of an awarded folder name: upper case, characters
+    Dropbox / Windows refuse removed, spaces collapsed, at most 40 —
+    "Cliburn 26" → "CLIBURN 26"."""
+    s = _BAD_FOLDER_CHARS.sub(' ', text or '')
+    s = re.sub(r'\s+', ' ', s).strip().strip('.').upper()
+    return s[:40].rstrip()
+
+
+def award_folder_name(code, shorthand):
+    """"GH-2609_CLIBURN 26" — the ONE rule for an awarded folder's name."""
+    short = folder_shorthand(shorthand)
+    if not code:
+        return None
+    return f"{code}_{short}" if short else code
+
+
 def change_code(p, code):
     """Super-admin correction — only while no reference number exists,
     since the numbers carry the code into file names."""
@@ -480,9 +502,13 @@ def _number_noted(session, flush_context):
         try:
             if pg:
                 with conn.begin_nested():
-                    auto_award(pid, conn)
+                    res = auto_award(pid, conn)
             else:
-                auto_award(pid, conn)
+                res = auto_award(pid, conn)
+            if res and res.get('code'):
+                # The folder rename (new projects) needs Dropbox, never
+                # inside a flush: app._award_folder_after_request does it.
+                session.info.setdefault('fp_awarded_pids', set()).add(int(pid))
         except Exception:
             log.warning("[refs] automatic award skipped for project %s", pid, exc_info=True)
     for pid in sorted(pids):
