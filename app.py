@@ -10606,13 +10606,24 @@ def line_insert(pid, bid):
             except Exception:
                 pass
     else:
+        # Defaults copy the reference line (a new row in a labor block is
+        # labor); a caller may override is_labor / fringe_type / description
+        # in the same request instead of patching the row afterwards
+        # (Cliburn wrap, 2026-12-04: every insert needed a second save).
+        _is_labor = (bool(data["is_labor"]) if "is_labor" in data
+                     else bool(ref.is_labor))
+        _fringe = (data.get("fringe_type") or "").strip()[:4] or None
+        if not _is_labor:
+            _fringe = "N"
+        elif _fringe is None:
+            _fringe = ref.fringe_type if ref.is_labor else "N"
         new_ln = BudgetLine(
             budget_id    = bid,
             account_code = ref.account_code,
             account_name = ref.account_name,
-            description  = "",
-            is_labor     = ref.is_labor,
-            fringe_type  = ref.fringe_type if ref.is_labor else "N",
+            description  = (data.get("description") or "").strip()[:300],
+            is_labor     = _is_labor,
+            fringe_type  = _fringe,
             quantity     = 1,
             days         = 1,
             rate         = 0,
@@ -29302,6 +29313,9 @@ def _web_worker_essential_columns():
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS qbo_account_name VARCHAR(200)",
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20)",
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS check_number VARCHAR(20)",
+                # Line notes longer than 300 characters (2026-12-04, alembic
+                # 0032): VARCHAR -> TEXT, no rewrite, a no-op once TEXT.
+                "ALTER TABLE budget_line ALTER COLUMN note TYPE TEXT",
                 # analyzer_batch (audit H7, alembic 0002) was only ever created
                 # by db.create_all() in preDeploy — which ran against sqlite —
                 # so a worker that rehydrates a doc batch after a recycle

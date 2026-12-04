@@ -672,7 +672,7 @@ class BudgetLine(db.Model):
     est_ot          = db.Column(db.Numeric(12, 2), default=0)
     fringe_type     = db.Column(db.String(5), default="N")   # E|N|L|U|S|I
     agent_pct       = db.Column(db.Numeric(6, 4), default=0)
-    note            = db.Column(db.String(300), nullable=True)
+    note            = db.Column(db.Text, nullable=True)   # TEXT since 2026-12-04 (alembic 0032)
     use_schedule    = db.Column(db.Boolean, default=False)
 
     days_unit       = db.Column(db.String(10), default="days")  # "days" | "weeks"
