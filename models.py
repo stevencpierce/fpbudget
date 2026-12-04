@@ -291,6 +291,11 @@ class Transaction(db.Model):
     # project_codes.ref_label.
     ref_project_id        = db.Column(db.Integer, nullable=True)
     ref_seq               = db.Column(db.Integer, nullable=True)
+    # The heuristic suggestion on this row is STRONG (actuals.rank_candidates);
+    # written by refresh_match_suggestions only. Alembic 0035.
+    match_strong          = db.Column(db.Boolean, nullable=True)
+    # Last backup index handed out on this charge (never reused).
+    backup_seq_last       = db.Column(db.Integer, nullable=True)
 
     # Required stated reason when a receipt becomes a standalone expense
     # with NO electronic charge behind it (owner 2026-10-30) — e.g.
@@ -1654,6 +1659,20 @@ class DocUpload(db.Model):
     tip               = db.Column(db.Numeric(10, 2), nullable=True)
     merchant_address  = db.Column(db.String(300), nullable=True)
     merchant_phone    = db.Column(db.String(40), nullable=True)
+    # Both readings of the amount / date (Receipts handoff phase 2,
+    # 2026-12-04; alembic 0034 + the essential pass): what the OCR read and
+    # what a person typed into the file name. When they disagree a person
+    # is asked — actuals.reading_conflict(doc) is the ONE rule, settled by
+    # actuals.settle_reading. receipt_time / receipt_ref (time of day,
+    # check / reference number) separate one receipt photographed twice
+    # from two visits to the same place.
+    name_amount        = db.Column(db.Numeric(12, 2), nullable=True)
+    name_date          = db.Column(db.Date, nullable=True)
+    ocr_amount         = db.Column(db.Numeric(12, 2), nullable=True)
+    ocr_date           = db.Column(db.Date, nullable=True)
+    reading_settled_at = db.Column(db.DateTime, nullable=True)
+    receipt_time       = db.Column(db.String(8), nullable=True)
+    receipt_ref        = db.Column(db.String(60), nullable=True)
 
     # ── People / location linkage (added 2026-04-30) ───────────────────
     # Some doc types back relationships, not spend events:
@@ -1918,6 +1937,10 @@ class ExpenseEvidence(db.Model):
                                nullable=False, index=True)
     kind           = db.Column(db.String(16), default='backup')
     created_at     = db.Column(db.DateTime, default=datetime.utcnow)
+    # 1, 2, 3 … per charge → the letter after the charge number
+    # (CL-313-0147-A). Written ONLY by project_codes.assign_backup_indexes;
+    # never reused (transaction.backup_seq_last). Alembic 0035.
+    backup_index   = db.Column(db.Integer, nullable=True)
     __table_args__ = (db.UniqueConstraint('transaction_id', 'doc_upload_id',
                                           name='uq_expense_evidence'),)
 
@@ -2137,3 +2160,24 @@ class ProjectClientContact(db.Model):
     created_at  = db.Column(db.DateTime, default=datetime.utcnow)
 
     project = db.relationship("ProjectSheet", foreign_keys=[project_id])
+
+
+class BackgroundJob(db.Model):
+    """One long job (bulk receipt import, receipt binder, wrap-time rename)
+    — 2026-12-04, Alembic 0035 + essential pass. The web workers do not
+    share memory, so progress and results live in this row; a job whose
+    heartbeat is stale is picked up again by whichever worker is asked
+    about it (jobs.py)."""
+    __tablename__ = "background_job"
+    id            = db.Column(db.Integer, primary_key=True)
+    kind          = db.Column(db.String(40), nullable=False)
+    project_id    = db.Column(db.Integer, nullable=True, index=True)
+    status        = db.Column(db.String(20), nullable=False, default='queued')  # queued|running|done|failed|cancelled
+    params_json   = db.Column(db.Text, nullable=True)
+    progress_json = db.Column(db.Text, nullable=True)
+    result_json   = db.Column(db.Text, nullable=True)
+    error         = db.Column(db.Text, nullable=True)
+    created_by    = db.Column(db.Integer, nullable=True)
+    created_at    = db.Column(db.DateTime, default=datetime.utcnow)
+    heartbeat_at  = db.Column(db.DateTime, nullable=True)
+    finished_at   = db.Column(db.DateTime, nullable=True)

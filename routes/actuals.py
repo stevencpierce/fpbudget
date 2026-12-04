@@ -2740,7 +2740,13 @@ def actuals_automatch_trace(pid):
 def actuals_confirm_match(pid, tid):
     """User accepts the auto-matcher's suggestion for this txn."""
     txn = _pool_txn_or_404(pid, tid)
-    from actuals import confirm_match
+    from actuals import confirm_match, reading_conflict as _rc
+    _cdoc = DocUpload.query.get(txn.doc_upload_id) if txn.doc_upload_id else None
+    _conf = _rc(_cdoc)
+    if _conf:
+        return jsonify({"error": "The file name and the scan disagree on this receipt. "
+                                 "Choose which is right first.",
+                        "reading_conflict": _conf, "doc_id": _cdoc.id}), 409
     try:
         _undo_before = _link_undo_before(txn, txn.doc_upload_id)
         result = confirm_match(tid)
@@ -2901,12 +2907,19 @@ def actuals_confirm_matches_bulk(pid):
     rows = (Transaction.query
             .filter_by(project_id=pid, match_status='suggested')
             .filter(Transaction.doc_upload_id.isnot(None)).all())
-    from actuals import confirm_match
-    confirmed, failed = 0, 0
+    from actuals import confirm_match, reading_conflict
+    confirmed, failed, held = 0, 0, 0
+    _docs = {d.id: d for d in DocUpload.query.filter(
+        DocUpload.id.in_([t.doc_upload_id for t in rows] or [-1])).all()}
     for t in rows:
         if tidset is not None and t.id not in tidset:
             continue
         if float(t.match_confidence or 0) < minc:
+            continue
+        # File name and scan disagree: a person answers "Which is right?"
+        # on that receipt first — never approved in bulk (2026-12-04).
+        if reading_conflict(_docs.get(t.doc_upload_id)):
+            held += 1
             continue
         try:
             confirm_match(t.id)
@@ -2924,7 +2937,7 @@ def actuals_confirm_matches_bulk(pid):
                            + (f' (>= {int(minc*100)}% confidence)' if minc else ''))
     except Exception:
         pass
-    return jsonify({"ok": True, "confirmed": confirmed, "failed": failed})
+    return jsonify({"ok": True, "confirmed": confirmed, "failed": failed, "held": held})
 
 
 @app.route("/projects/<int:pid>/actuals/matches/dismiss-bulk", methods=["POST"])

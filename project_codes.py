@@ -265,6 +265,71 @@ def ref_for(txn):
     return ref_labels([txn]).get(getattr(txn, 'id', None))
 
 
+# ── Backup numbers (Receipts handoff, 2026-12-04) ────────────────────────
+# A backup's number is its charge's number plus an index: CL-313-0147-A,
+# -B … -Z, -AA. The index is expense_evidence.backup_index (1, 2, 3 …);
+# transaction.backup_seq_last remembers the last one handed out so a
+# removed backup's letter is never given to another document.
+
+def backup_letter(index):
+    """1 → A, 26 → Z, 27 → AA. None for no index."""
+    try:
+        n = int(index)
+    except (TypeError, ValueError):
+        return None
+    if n < 1:
+        return None
+    out = ''
+    while n:
+        n, r = divmod(n - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def backup_label(ref, index):
+    """'CL-313-0147' + 1 → 'CL-313-0147-A'; None without both."""
+    letter = backup_letter(index)
+    return f"{ref}-{letter}" if ref and letter else None
+
+
+def assign_backup_indexes(conn=None, tids=None, pid=None):
+    """Give every evidence row without an index the next one on its charge
+    (oldest first). `tids` limits it to those charges, `pid` to a project's
+    charges. Core SQL only (safe inside a flush hook). Does not commit.
+    Returns the count given."""
+    conn = conn or db.session.connection()
+    sql = ('SELECT e.id, e.transaction_id FROM expense_evidence e '
+           'JOIN "transaction" t ON t.id = e.transaction_id '
+           'WHERE e.backup_index IS NULL')
+    params = {}
+    if tids is not None:
+        tids = sorted({int(x) for x in tids if x})
+        if not tids:
+            return 0
+        sql += ' AND e.transaction_id IN (%s)' % ','.join(str(x) for x in tids)
+    if pid is not None:
+        sql += ' AND t.project_id = :pid'
+        params['pid'] = int(pid)
+    sql += ' ORDER BY e.transaction_id, e.created_at, e.id'
+    rows = conn.execute(sa.text(sql), params).fetchall()
+    last = {}
+    for eid, tid in rows:
+        if tid not in last:
+            r = conn.execute(sa.text(
+                'SELECT COALESCE(t.backup_seq_last, 0), '
+                '(SELECT COALESCE(MAX(e.backup_index), 0) FROM expense_evidence e '
+                '  WHERE e.transaction_id = t.id) FROM "transaction" t WHERE t.id = :tid'),
+                {'tid': tid}).first()
+            last[tid] = max(int(r[0] or 0), int(r[1] or 0)) if r else 0
+        last[tid] += 1
+        conn.execute(sa.text('UPDATE expense_evidence SET backup_index = :i WHERE id = :id'),
+                     {'i': last[tid], 'id': eid})
+    for tid, n in last.items():
+        conn.execute(sa.text('UPDATE "transaction" SET backup_seq_last = :n WHERE id = :tid'),
+                     {'n': n, 'tid': tid})
+    return len(rows)
+
+
 # One SQL rule for "this row is an expense of project :pid that needs its
 # number": coded here (line, section, split pieces, or legacy itemization
 # children), real spend (not Not project, not an unconfirmed document row,
@@ -478,11 +543,16 @@ _KEY = '_fp_ref_pids'
 
 
 _AWARD_KEY = '_fp_award_pids'
+_EVID_KEY = '_fp_evidence_tids'
 
 
 def _note_pids(session, flush_context):
     pids = session.info.setdefault(_KEY, set())
     award = session.info.setdefault(_AWARD_KEY, set())
+    for obj in list(session.new):
+        if type(obj).__name__ == 'ExpenseEvidence' and getattr(obj, 'transaction_id', None) \
+                and not getattr(obj, 'backup_index', None):
+            session.info.setdefault(_EVID_KEY, set()).add(int(obj.transaction_id))
     for obj in list(session.new) + list(session.dirty):
         if isinstance(obj, (Transaction, TransactionSplit)) and obj.project_id:
             pids.add(int(obj.project_id))
@@ -496,13 +566,24 @@ def _note_pids(session, flush_context):
 def _number_noted(session, flush_context):
     award = session.info.pop(_AWARD_KEY, None) or set()
     pids = (session.info.pop(_KEY, None) or set()) - award
-    if not pids and not award:
+    evid = session.info.pop(_EVID_KEY, None) or set()
+    if not pids and not award and not evid:
         return
     try:
         conn = session.connection()
     except Exception:
         return
     pg = conn.dialect.name == 'postgresql'
+    if evid:
+        try:
+            if pg:
+                with conn.begin_nested():
+                    assign_backup_indexes(conn, tids=evid)
+            else:
+                assign_backup_indexes(conn, tids=evid)
+        except Exception:
+            # Fail open: the register gives what is left its index.
+            log.warning("[refs] backup indexes skipped", exc_info=True)
     for pid in sorted(award):
         try:
             if pg:

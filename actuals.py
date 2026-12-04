@@ -1733,6 +1733,40 @@ def group_pool_rows(rows, key=lambda t: (getattr(t, 'qbo_txn_id', None),
     return out
 
 
+CREDIT_TXN_TYPES = frozenset({'vendorcredit', 'creditcardcredit', 'refundreceipt', 'creditmemo',
+                              'deposit', 'refund', 'credit'})
+
+
+def is_refund_or_credit(row):
+    """Money coming BACK (a refund or credit) — the ONE rule for the yellow
+    "No backup" level (Receipts handoff, 2026-12-04): is_expense is False,
+    a QuickBooks credit type, or a negative amount. Pure."""
+    g = (row.get if isinstance(row, dict) else lambda k, d=None: getattr(row, k, d))
+    if g('is_expense', True) is False:
+        return True
+    if str(g('qbo_txn_type') or '').replace(' ', '').lower() in CREDIT_TXN_TYPES:
+        return True
+    try:
+        return float(g('amount') or 0) < 0
+    except (TypeError, ValueError):
+        return False
+
+
+def backup_level(row, *, assigned=True, has_backup=False, excluded=False):
+    """'green' | 'red' | 'yellow' | None — the backup rule board:
+      red     a charge coded to the project with no receipt / invoice and
+              no written reason — "Needs backup", blocks wrap;
+      yellow  a refund or credit with no backup — "No backup", never blocks;
+      green   backed up (a receipt, an invoice or a reason — a cash or
+              personal-card expense made FROM a receipt is its own backup);
+      None    not coded here / Not project: the rule does not apply."""
+    if excluded or not assigned:
+        return None
+    if has_backup:
+        return 'green'
+    return 'yellow' if is_refund_or_credit(row) else 'red'
+
+
 def compute_row_flags(row, *, today=None, date_far_days=7):
     """Red / yellow flags for one workspace row. Pure; row is a dict or an
     object with: budget_line_id, splits (list of {amount}), split_sum_ok
@@ -1745,6 +1779,7 @@ def compute_row_flags(row, *, today=None, date_far_days=7):
     Red (blocks nothing, never disappears on its own):
       no_line        — not assigned and not split and not excluded
       needs_backup   — assigned (or split) with no evidence and no reason
+                       (a refund / credit is yellow no_backup_credit instead)
       split_mismatch — splits exist but do not sum to the amount
       voided_in_qbo  — QuickBooks voided / deleted the record (Phase 5)
     Yellow:
@@ -1778,8 +1813,11 @@ def compute_row_flags(row, *, today=None, date_far_days=7):
                     ok = False
             if not ok:
                 red.append('split_mismatch')
-        if assigned and not g('has_backup', False):
+        _lvl = backup_level(row, assigned=assigned, has_backup=bool(g('has_backup', False)))
+        if _lvl == 'red':
             red.append('needs_backup')
+        elif _lvl == 'yellow':
+            yellow.append('no_backup_credit')
     if g('possible_duplicate', False):
         yellow.append('possible_duplicate')
     # Phase 5: QuickBooks voided / deleted the record after we imported it;
@@ -3703,6 +3741,65 @@ def score_match(charge, receipt):
             "amount_delta": round(delta, 2), "reasons": reasons}
 
 
+# ── Two readings of a receipt (Receipts handoff phase 2, 2026-12-04) ─────
+
+READING_CONFLICT_REASON = 'file name and scan disagree — check which is right'
+
+
+def reading_conflict(doc):
+    """The ONE rule for "the file name and the OCR disagree and nobody has
+    said which is right": {'amount': {'name', 'ocr'}, 'date': {'name',
+    'ocr'}} with only the fields in conflict; {} when there is none, when
+    a person has answered (reading_settled_at), or for anything that is not
+    a document. Steven, Dec 4 2026: no automatic winner — always ask. Pure."""
+    g = (doc.get if isinstance(doc, dict) else lambda k, d=None: getattr(doc, k, d))
+    if doc is None or g('reading_settled_at'):
+        return {}
+    out = {}
+    na, oa = g('name_amount'), g('ocr_amount')
+    try:
+        if na is not None and oa is not None and abs(float(na) - float(oa)) >= 0.005:
+            out['amount'] = {'name': round(float(na), 2), 'ocr': round(float(oa), 2)}
+    except (TypeError, ValueError):
+        pass
+    nd, od = g('name_date'), g('ocr_date')
+    if nd and od and str(nd)[:10] != str(od)[:10]:
+        out['date'] = {'name': str(nd)[:10], 'ocr': str(od)[:10]}
+    return out
+
+
+def settle_reading(doc, picks):
+    """A person answered "Which is right?": picks = {'amount': 'name'|'ocr',
+    'date': 'name'|'ocr'} and must cover every field in conflict. Sets the
+    document's amount / date (and its own doc-born expense row), stamps
+    reading_settled_at. Does not commit. Returns {'before', 'after'} for
+    the activity log; raises ValueError on an incomplete or unknown pick."""
+    conflict = reading_conflict(doc)
+    if not conflict:
+        raise ValueError("Nothing to settle on this document.")
+    picks = picks or {}
+    for f in conflict:
+        if picks.get(f) not in ('name', 'ocr'):
+            raise ValueError(f"Choose the file name or the scan for the {f}.")
+    before = {'amount': float(doc.amount) if doc.amount is not None else None,
+              'doc_date': doc.doc_date.isoformat() if doc.doc_date else None}
+    own = Transaction.query.filter(Transaction.doc_upload_id == doc.id,
+                                   Transaction.source == 'doc_upload').all()
+    if 'amount' in conflict:
+        doc.amount = doc.name_amount if picks['amount'] == 'name' else doc.ocr_amount
+        for t in own:
+            t.amount = doc.amount
+    if 'date' in conflict:
+        doc.doc_date = doc.name_date if picks['date'] == 'name' else doc.ocr_date
+        for t in own:
+            t.txn_date = doc.doc_date.isoformat()
+    doc.reading_settled_at = datetime.utcnow()
+    after = {'amount': float(doc.amount) if doc.amount is not None else None,
+             'doc_date': doc.doc_date.isoformat() if doc.doc_date else None,
+             'picked': {f: picks[f] for f in conflict}}
+    return {'before': before, 'after': after}
+
+
 def rank_candidates(target, pool, *, key=None, rejected=frozenset(), limit=None):
     """Every item of `pool` that is a suggestion for `target`, best first:
     [{"item", "key", "strong", **score}]. `key(item)` identifies an item
@@ -3723,6 +3820,11 @@ def rank_candidates(target, pool, *, key=None, rejected=frozenset(), limit=None)
     if out and out[0]["confidence"] >= MATCH_STRONG_MIN:
         if len(out) == 1 or out[0]["confidence"] - out[1]["confidence"] >= MATCH_STRONG_GAP:
             out[0]["strong"] = True
+    # A receipt whose file name and scan disagree is never a strong match
+    # (it goes to "needs a look") until a person says which is right.
+    if out and out[0]["strong"] and (reading_conflict(target) or reading_conflict(out[0]["item"])):
+        out[0]["strong"] = False
+        out[0]["reasons"] = list(out[0].get("reasons") or []) + [READING_CONFLICT_REASON]
     return out[:limit] if limit else out
 
 
@@ -3893,12 +3995,16 @@ def refresh_match_suggestions(project_id, days=MATCH_LOOKBACK_DAYS):
     now = datetime.utcnow()
     paired = {}
     for ch, doc, s in pairs:
-        paired[ch.id] = (doc.id, s["confidence"])
+        paired[ch.id] = (doc.id, s["confidence"], bool(s.get("strong")))
     written = cleared = 0
     for t in charges:
         hit = paired.get(t.id)
         if hit:
-            doc_id, conf = hit
+            doc_id, conf, strong = hit
+            # Strong (≥ 0.85, clear of the runner-up, file name and scan
+            # agree) is remembered so lists need not re-rank every pair.
+            if bool(getattr(t, 'match_strong', False)) != strong:
+                t.match_strong = strong
             if (t.doc_upload_id != doc_id or t.match_status != 'suggested'
                     or float(t.match_confidence or 0) != conf):
                 t.doc_upload_id = doc_id
@@ -3913,6 +4019,7 @@ def refresh_match_suggestions(project_id, days=MATCH_LOOKBACK_DAYS):
             t.match_status = 'unmatched'
             t.match_confidence = None
             t.match_source = None
+            t.match_strong = None
             t.updated_at = now
             release(t, why='stale receipt suggestion cleared')
             cleared += 1

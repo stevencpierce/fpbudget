@@ -30047,6 +30047,34 @@ def _web_worker_essential_columns():
                 "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS tip NUMERIC(10,2)",
                 "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS merchant_address VARCHAR(300)",
                 "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS merchant_phone VARCHAR(40)",
+                # Both readings of a receipt + time / reference (2026-12-04,
+                # alembic 0034; Receipts handoff phase 2).
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS name_amount NUMERIC(12,2)",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS name_date DATE",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS ocr_amount NUMERIC(12,2)",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS ocr_date DATE",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS reading_settled_at TIMESTAMP",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS receipt_time VARCHAR(8)",
+                "ALTER TABLE doc_upload ADD COLUMN IF NOT EXISTS receipt_ref VARCHAR(60)",
+                # Backup indexes + the background job table (2026-12-04,
+                # alembic 0035; Receipts handoff phases 5-7).
+                "ALTER TABLE expense_evidence ADD COLUMN IF NOT EXISTS backup_index INTEGER",
+                "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS backup_seq_last INTEGER",
+                "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS match_strong BOOLEAN",
+                """CREATE TABLE IF NOT EXISTS background_job (
+                     id            SERIAL PRIMARY KEY,
+                     kind          VARCHAR(40) NOT NULL,
+                     project_id    INTEGER,
+                     status        VARCHAR(20) NOT NULL DEFAULT 'queued',
+                     params_json   TEXT,
+                     progress_json TEXT,
+                     result_json   TEXT,
+                     error         TEXT,
+                     created_by    INTEGER,
+                     created_at    TIMESTAMP,
+                     heartbeat_at  TIMESTAMP,
+                     finished_at   TIMESTAMP)""",
+                "CREATE INDEX IF NOT EXISTS ix_background_job_project ON background_job (project_id, kind)",
                 # 2026-06-18 — AI vendor-cleanup watermark on charges (CSV/QBO).
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS ai_cleaned_at TIMESTAMP",
                 # 2026-06-18 — AI matching watermark + match source tag.
@@ -32079,6 +32107,9 @@ def mobile_upload():
     return render_template("mobile_upload.html", projects=projects, selected_pid=selected)
 
 
+from actuals import reading_conflict as _reading_conflict  # noqa: E402
+
+
 def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=None,
                            owner_payee=None):
     """Full document-ingest pipeline for RAW BYTES — extracted verbatim from
@@ -32292,22 +32323,29 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
                 fx_note = (f"Foreign receipt ({_ccy}) — auto-conversion unavailable; "
                            f"amount is still {_ccy}, set USD manually")
 
-    # The filename is a prior (Cliburn 2025 wrap, 2026-12-04): a date or
-    # amount someone typed into the name — "2025-06-12_HomeDepot_45.67.jpg",
-    # "250612 Uber 23.10.pdf" — beats the OCR, which misread both on that
-    # project's receipts. The same rule the Dropbox import already used for
-    # amounts (largest amount in the name = the total). A phone photo
-    # (IMG_1234.jpg) carries neither and keeps the OCR.
+    # Two readings (Receipts handoff phase 2, Steven Dec 4 2026): what the
+    # OCR read, and the date / amount someone typed into the file name —
+    # "2025-06-12_HomeDepot_45.67.jpg", "250612 Uber 23.10.pdf". Both are
+    # stored. The file name only FILLS a value the OCR could not read; when
+    # the two disagree there is no automatic winner — the document keeps
+    # the OCR value and actuals.reading_conflict(doc) makes every screen
+    # ask "Which is right?" (and keeps it out of the strong matches).
+    ocr_amount, ocr_date = amount, doc_date
     _fn_amts = _amounts_in_name(filename)
-    if _fn_amts:
-        _fn_amt = max(_fn_amts) / 100.0
-        if amount is None or abs(float(amount) - _fn_amt) >= 0.005:
-            logging.info(f"[ingest] amount from filename '{filename}': {_fn_amt} (OCR {amount})")
-            amount = _fn_amt
-    _fn_date = _date_in_name(filename)
-    if _fn_date and _fn_date != doc_date:
-        logging.info(f"[ingest] date from filename '{filename}': {_fn_date} (OCR {doc_date})")
-        doc_date = _fn_date
+    name_amount = (max(_fn_amts) / 100.0) if _fn_amts else None
+    name_date = _date_in_name(filename)
+    if amount is None and name_amount is not None:
+        amount = name_amount
+    if doc_date is None and name_date is not None:
+        doc_date = name_date
+    # Time of day and the check / reference number, when the OCR has them.
+    receipt_time = receipt_ref = None
+    if vr:
+        _m = re.search(r'[T ](\d{2}):(\d{2})', str(vr.get("date") or ''))
+        if _m and (_m.group(1), _m.group(2)) != ('00', '00'):
+            receipt_time = f"{_m.group(1)}:{_m.group(2)}"
+        _ref = vr.get("reference_number") or vr.get("order_number") or vr.get("receipt_number")
+        receipt_ref = str(_ref)[:60] if _ref else None
 
     # Late-stage duplicate re-check. Catches the race where two parallel
     # POSTs for the same file both pass the pre-analysis duplicate query
@@ -32412,6 +32450,9 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
         doc_date=doc_date,
         doc_number=doc_number,
         card_last4=card_last4,
+        name_amount=name_amount, name_date=name_date,
+        ocr_amount=ocr_amount, ocr_date=ocr_date,
+        receipt_time=receipt_time, receipt_ref=receipt_ref,
         subtotal=r_subtotal, tax=r_tax, tip=r_tip,
         merchant_address=r_maddr, merchant_phone=r_mphone,
         # confidence column is 0-100; Analyzer returns 0-1
@@ -32647,6 +32688,7 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
         "received_on":    upload.received_on.isoformat() if upload.received_on else None,
         "is_duplicate":   bool(upload.is_duplicate),
         "duplicate_of_id": upload.duplicate_of_id,
+        "reading_conflict": _reading_conflict(upload),
     }
     if result.get("status") == "filed":
         _is_dup = bool(duplicate_of)
@@ -39158,6 +39200,7 @@ import routes.hidden_coded  # noqa: E402,F401
 import routes.project_setup  # noqa: E402,F401
 import routes.funding_backfill  # noqa: E402,F401
 import routes.receipt_import  # noqa: E402,F401
+import routes.receipts  # noqa: E402,F401
 
 
 if __name__ == "__main__":

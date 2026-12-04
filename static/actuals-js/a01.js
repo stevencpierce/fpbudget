@@ -166,7 +166,10 @@
     const txns = d.transactions || [];
     if (view === 'unclaimed') return txns.filter(t => !AW.isAssigned(t));
     if (view === 'assigned') return txns.filter(t => AW.isAssigned(t) && (!S.lineFilter || AW.touchesLine(t, S.lineFilter)));
-    if (view === 'needs_backup') return txns.filter(t => (t.flags.red || []).includes('needs_backup'));
+    // Red "Needs backup" blocks wrap; a refund / credit with no backup is
+    // yellow "No backup" and listed after them (backup rule, 2026-12-04).
+    if (view === 'needs_backup') return txns.filter(t => (t.flags.red || []).includes('needs_backup'))
+      .concat(txns.filter(t => (t.flags.yellow || []).includes('no_backup_credit')));
     if (view === 'receipts') return d.receipts || [];
     if (view === 'not_project') return d.not_project || [];
     if (view === 'duplicates') return (d.duplicates || []).flatMap(g => g.members.map(m => S.byId.get(m.id) || m));
@@ -269,6 +272,7 @@
     if (red.includes('no_line')) return '<span class="aw-flag red">No line</span>';
     if (red.includes('split_mismatch')) return '<span class="aw-flag red">Split does not sum</span>';
     if (red.includes('needs_backup')) return '<span class="aw-flag red">Needs backup</span>';
+    if (yel.includes('no_backup_credit')) return '<span class="aw-flag yellow" title="A refund or credit with no backup. It does not block wrap.">No backup</span>';
     if (yel.includes('possible_duplicate')) return '<span class="aw-flag yellow">Possible duplicate</span>';
     if (yel.includes('amount_mismatch')) return '<span class="aw-flag yellow">Receipt amount differs</span>';
     if (yel.includes('date_far')) return '<span class="aw-flag yellow">Receipt date far off</span>';

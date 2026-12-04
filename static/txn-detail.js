@@ -404,7 +404,7 @@
 
   function renderBackup() {
     const d = D.data, t = d.txn;
-    let h = `<section class="fpd-sec"><h3>Backup ${d.needs_backup ? '<span class="fpd-flag red">Needs backup</span>' : (d.has_backup ? '<span class="fpd-flag green">Backed up</span>' : '')}</h3>`;
+    let h = `<section class="fpd-sec"><h3>Backup ${d.needs_backup ? '<span class="fpd-flag red">Needs backup</span>' : d.backup_level === 'yellow' ? '<span class="fpd-flag yellow">No backup</span>' : (d.has_backup ? '<span class="fpd-flag green">Backed up</span>' : '')}</h3>`;
     const docs = d.backup || [];
     if (!docs.length) h += `<p class="fpd-muted">${t.no_charge_reason ? 'No receipt · ' + esc(t.no_charge_reason) : 'No document attached.'}</p>`;
     docs.forEach(b => { h += docCard(b, t.source !== 'doc_upload'); });

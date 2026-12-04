@@ -34,6 +34,7 @@ from budget_calc import FP_COA_SECTIONS, FP_COA_NAMES
 from models import (ActivityLog, Budget, BudgetLine, CrewMember, DocUpload, ExpenseEvidence,
                     Transaction, TransactionSplit, User, db)
 from project_codes import ref_for
+from actuals import backup_level as _backup_level
 from actuals import (build_line_picker_options, claim_for, ClaimError,
                      fold_invoice_children_onto_charge, invoice_children_of, is_bank_sourced,
                      pool_txn, split_snapshot, txn_snapshot, counted_twice_for_project,
@@ -327,7 +328,8 @@ def _detail_for_txn(pid, t):
                 "activated": bool(t.activated_at) or t.source != 'doc_upload'},
         "amount_edit": amount_edit,
         "backup": backup, "has_backup": has_backup,
-        "needs_backup": bool(chain) and not has_backup,
+        "needs_backup": _backup_level(t, assigned=bool(chain), has_backup=has_backup) == 'red',
+        "backup_level": _backup_level(t, assigned=bool(chain), has_backup=has_backup),
         "coding": {"mode": mode, "chain": chain, "parent_still_coded": parent_still_coded,
                    "splits": [{"budget_line_id": sp.budget_line_id, "account_code": sp.account_code,
                                "picker_value": (str(sp.budget_line_id) if sp.budget_line_id else f"section:{sp.account_code}"),
