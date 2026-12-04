@@ -698,6 +698,8 @@ async function uploadOne(item, pid) {
   } catch (e) {
     clearTimeout(timeoutId);
     await markFailure(item, e.name === 'AbortError' ? 'Timeout (60s)' : (e.message || 'Network error'));
+    // No answer at all: only two failed answers from the server raise the notice.
+    if (e.name !== 'AbortError') FP.confirmOffline().then(v => { if (v) setServerDown(true); });
   }
   renderQueue();
 }
@@ -730,7 +732,7 @@ function scheduleRetry() {
 }
 
 async function retryEligible() {
-  if (!navigator.onLine) return;            // wait for 'online' event
+  if (_serverDown) return;                  // the server-answer check resumes it
   const pid = sel ? sel.value : null;
   if (!pid) return;
   const eligible = queue.filter(i =>
@@ -819,14 +821,24 @@ async function manualRetry(idx) {
 }
 
 // Offline indicator + auto-retry on network restoration.
-function updateOfflineBanner() {
+// The notice shows ONLY after FPBudget's own server fails to answer twice
+// (FP.confirmOffline, static/fp-utils.js). navigator.onLine alone never
+// raises it — it reports offline on some networks where uploads work
+// (Receipts handoff, 2026-12-04).
+let _serverDown = false, _downTimer = null;
+function setServerDown(v) {
+  _serverDown = v;
   const el = document.getElementById('offlineBanner');
-  if (!el) return;
-  el.classList.toggle('visible', !navigator.onLine);
+  if (el) el.classList.toggle('visible', v);
+  clearInterval(_downTimer);
+  if (v) _downTimer = setInterval(async () => { if (await FP.pingServer()) { setServerDown(false); retryEligible(); } }, 10000);
 }
-window.addEventListener('online',  () => { updateOfflineBanner(); retryEligible(); });
+async function updateOfflineBanner() {
+  setServerDown(await FP.confirmOffline());
+  if (!_serverDown) retryEligible();
+}
+window.addEventListener('online',  updateOfflineBanner);
 window.addEventListener('offline', updateOfflineBanner);
-updateOfflineBanner();
 
 // Restore the queue from IDB on page load. Anything still in pending /
 // error state from a prior session resumes; an 'uploading' record from

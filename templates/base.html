@@ -95,6 +95,11 @@
   </main>
 
   {% block scripts %}{% endblock %}
+  {# The upload tray: on every page, so a queue of receipts keeps going
+     across in-app navigation (Receipts handoff, 2026-12-04). #}
+  {% if current_user.is_authenticated %}
+  <script src="{{ url_for('static', filename='upload-tray.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  {% endif %}
   {% if GOOGLE_MAPS_API_KEY %}
   <script>
   // Google Places Autocomplete for location name/address fields

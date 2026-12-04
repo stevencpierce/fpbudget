@@ -350,9 +350,13 @@
     S.rows = [];
     hint.innerHTML = '';
     const summary = $('aw-summary');
-    $('aw-filters').hidden = (S.view === 'sync');
+    $('aw-filters').hidden = (S.view === 'sync' || (S.view === 'receipts' && !!AW.receiptsView));
+    // Receipts is full width: no budget pane beside it (2026-12-04).
+    const panes = document.querySelector('.aw-panes');
+    if (panes) panes.classList.toggle('wide', S.view === 'receipts' && !!AW.receiptsView);
     if (S.view === 'sync') { host.setAttribute('aria-label', 'Sync'); host.innerHTML = renderSync(); summary.textContent = ''; return; }
     let rows = AW.viewRows(S.view).filter(matchesFilters);
+    if (S.view === 'receipts' && AW.receiptsView) { AW.receiptsView.render(); return; }
     if (S.view === 'receipts') {
       host.setAttribute('aria-label', 'Receipts inbox');
       summary.textContent = `${rows.length} receipt${rows.length === 1 ? '' : 's'} waiting`;

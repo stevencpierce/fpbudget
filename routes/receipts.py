@@ -547,6 +547,30 @@ def actuals_receipts_outcome(pid):
                     "rows": [{"doc_id": r["doc_id"], "bucket": bucket(r)} for r in rows]})
 
 
+@app.route("/docs/<int:pid>/upload/recent.json")
+@login_required
+def docs_upload_recent(pid):
+    """Did a file with this name and size land in the last half hour (from
+    me)? The upload tray asks before re-sending a file that was mid-upload
+    when the page changed — it would only come back as a duplicate."""
+    from datetime import datetime, timedelta
+    from werkzeug.utils import secure_filename
+    _require_project_role(pid, 'viewer')
+    name = (request.args.get('name') or '').strip()
+    size = request.args.get('size', type=int) or 0
+    if not name:
+        return jsonify({"upload_id": None})
+    names = {name.lower(), secure_filename(name).lower()}
+    q = (DocUpload.query.filter(DocUpload.project_id == pid,
+                                DocUpload.uploader_id == current_user.id,
+                                DocUpload.uploaded_at >= datetime.utcnow() - timedelta(minutes=30))
+         .order_by(DocUpload.id.desc()).limit(200))
+    for d in q:
+        if (d.original_filename or '').lower() in names and (not size or not d.file_size or d.file_size == size):
+            return jsonify({"upload_id": d.id, "status": d.status})
+    return jsonify({"upload_id": None})
+
+
 # ── One page of a document as an image ───────────────────────────────────
 
 @app.route("/docs/upload/<int:uid>/page.jpg")

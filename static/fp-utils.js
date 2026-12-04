@@ -219,3 +219,29 @@
   window.FP.filterDocFiles = filterDocFiles;
   window.FP.collectDroppedFiles = collectDroppedFiles;
 })();
+
+/* ── Is FPBudget's own server answering? (Receipts handoff, 2026-12-04) ──
+   The "You're offline" notice is raised ONLY after FPBudget's server fails
+   to answer twice. navigator.onLine alone must never raise it: it reports
+   offline behind some VPNs and captive networks while uploads work fine.
+     FP.pingServer([ms])   → Promise<boolean>  one GET /health, no cache
+     FP.confirmOffline()   → Promise<boolean>  true only after TWO failures */
+(function () {
+  'use strict';
+  window.FP = window.FP || {};
+  function pingServer(ms) {
+    var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, ms || 6000);
+    return fetch('/health?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { clearTimeout(timer); return !!(r && r.status < 500); })
+      .catch(function () { clearTimeout(timer); return false; });
+  }
+  function confirmOffline() {
+    return pingServer().then(function (ok) {
+      if (ok) return false;
+      return new Promise(function (res) { setTimeout(res, 2500); }).then(pingServer).then(function (ok2) { return !ok2; });
+    });
+  }
+  window.FP.pingServer = pingServer;
+  window.FP.confirmOffline = confirmOffline;
+})();

@@ -103,6 +103,41 @@
 
   /* ── Panes ── */
   .aw-panes { flex: 1 1 auto; display: flex; min-height: 0; }
+  /* Receipts tab: full width, no right-hand pane (a06.js, 2026-12-04). */
+  .aw-panes.wide .aw-right, .aw-panes.wide .aw-divider { display: none; }
+  .aw-panes.wide .aw-left { border-right: 0; }
+  .rc-strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 12px 16px 0; padding: 12px 14px;
+              border: 1.5px dashed var(--border); border-radius: 10px; background: var(--bg); }
+  .rc-dropping .rc-strip { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+  .rc-dropping::after { content: "Drop to upload to this project"; position: fixed; inset: 10px; z-index: 900; pointer-events: none;
+              border: 2px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--accent) 12%, transparent);
+              display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 600; color: var(--text); }
+  .rc-strip-txt { font-size: 13px; color: var(--text-muted); min-width: 0; }
+  .rc-strip-txt b { color: var(--text); font-weight: 600; }
+  .rc-strip-right { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .rc-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px 8px; }
+  .rc-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .rc-chip { height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--border); background: var(--bg-2); color: var(--text-muted);
+             font: 500 12.5px var(--font); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .rc-chip .num { font-variant-numeric: tabular-nums; color: var(--text); }
+  .rc-chip.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--bg-2)); }
+  #rc-q { height: 30px; padding: 0 10px; min-width: 220px; flex: 0 1 280px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
+  .rc-bulk { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+  .rc-table { display: flex; flex-direction: column; min-width: 880px; }
+  .rc-row { display: grid; grid-template-columns: 34px 150px minmax(220px, 1.5fr) 100px 110px minmax(200px, 1.4fr) 140px 84px; gap: 12px;
+            align-items: center; padding: 8px 16px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, var(--bg-2)); cursor: pointer; font-size: 13px; min-height: 52px; }
+  .rc-row > span { min-width: 0; }
+  .rc-row:hover:not(.rc-head) { background: var(--bg-hover); }
+  .rc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .rc-head { position: sticky; top: 0; z-index: 2; background: var(--bg-2); cursor: default; min-height: 34px; font-size: 11px; font-weight: 600;
+             letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); }
+  .rc-row .right { text-align: right; }
+  .rc-no { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rc-rcpt { display: flex; align-items: center; gap: 10px; }
+  .rc-rt, .rc-best { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .rc-rt .muted, .rc-best .muted { font-size: 11.5px; }
+  .rc-ck input { width: 18px; height: 18px; }
+  @media (pointer: coarse) { .rc-row { min-height: 60px; } .rc-chip { height: 44px; } .rc-ck input { width: 24px; height: 24px; } }
   .aw-left { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column;
              border-right: 1px solid var(--border); background: var(--bg-2); position: relative; min-height: 0; }
   .aw-right { flex: 1 1 480px; min-width: 360px; max-width: 560px; display: flex; flex-direction: column;
@@ -222,6 +257,7 @@
   .aw-flag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
   .aw-flag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
   .aw-flag.red { color: var(--red); } .aw-flag.red::before { background: var(--red); }
+  .aw-flag.green { color: var(--green); } .aw-flag.green::before { background: var(--green); }
   .aw-flag.yellow { color: var(--yellow); } .aw-flag.yellow::before { background: var(--yellow); }
   .aw-flag.green { color: var(--green); } .aw-flag.green::before { background: var(--green); }
   .aw-flag.none { color: var(--text-muted); } .aw-flag.none::before { display: none; }
@@ -528,8 +564,8 @@
       <button type="button" class="aw-btn" id="aw-syncnow" data-act="sync-now">Sync now</button>
       {# Cliburn wrap (2026-12-04): there was no way to upload from here;
          the Upload page opens on THIS project, never the last-used one. #}
-      <a class="aw-btn" id="aw-upload" href="{{ url_for('mobile_upload', pid=project.id) }}"
-         title="Upload receipts and documents to {{ project.name }}">Upload receipts</a>
+      <button type="button" class="aw-btn" id="aw-upload" data-act="go-receipts"
+         title="Upload receipts to {{ project.name }}">Upload receipts</button>
       <a class="aw-btn" href="{{ url_for('project_ledger_export', pid=project.id, fmt='xlsx') }}"
          title="The cost ledger: one row per expense with its reference number, line, payee and files">Ledger</a>
     </div>
@@ -868,6 +904,7 @@ __AJ.crew = {{ crew|tojson }};
 __AJ.focusTxn = {{ focus_txn|tojson }};
 __AJ.initialView = {{ initial_view|tojson }};
 __AJ.canSync = {{ can_sync|tojson }};
+__AJ.canImport = {{ (current_user.can_run_maintenance|default(false))|tojson }};
 __AJ.urls = {
   workspace: "{{ url_for('actuals_workspace_json', pid=project.id) }}",
   {# QuickBooks is a company-wide connection: connect / disconnect and the
@@ -890,4 +927,7 @@ __AJ.urls = {
 <script src="{{ url_for('static', filename='actuals-js/a03.js') }}?v={{ APP_COMMIT }}"></script>
 <script src="{{ url_for('static', filename='actuals-js/a04.js') }}?v={{ APP_COMMIT }}"></script>
 <script src="{{ url_for('static', filename='actuals-js/a05.js') }}?v={{ APP_COMMIT }}"></script>
+{# Receipts handoff (2026-12-04): the review pop-up + the full-width Receipts tab. #}
+<script src="{{ url_for('static', filename='receipt-review.js') }}?v={{ APP_COMMIT }}"></script>
+<script src="{{ url_for('static', filename='actuals-js/a06.js') }}?v={{ APP_COMMIT }}"></script>
 {% endblock %}
