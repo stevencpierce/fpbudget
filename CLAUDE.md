@@ -251,6 +251,45 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   never a private "••" + card_last4. `actuals.account_index()` is the
   per-request cache (`invalidate_account_index` after a nickname write).
 
+- Receipts (Receipts handoff, 2026-12-04). ONE read model:
+  `routes/receipts.py` `receipt_rows` / `bucket` (strong | look | no_charge
+  | on_file | unreadable | linked). Review is a POP-UP over the page, never
+  a side pane: `static/receipt-review.js` `FPReview.open / openCharge /
+  compare` (zoomable image, hotkeys scoped to the dialog); the Receipts tab
+  is `static/actuals-js/a06.js` (full width, checkbox bulk approve →
+  `matches/confirm-bulk`). Uploads go through `FPTray.add`
+  (`static/upload-tray.js`, on every page via base.html); "offline" is
+  `FP.confirmOffline()` (two failed /health answers), never
+  `navigator.onLine` alone. File name vs scan: both readings are kept
+  (`name_amount / name_date / ocr_amount / ocr_date`, Alembic 0034);
+  `actuals.reading_conflict(doc)` means a person must choose
+  (`settle_reading`) — confirm-match answers 409, confirm-bulk holds it, a
+  conflict is never "strong" (`Transaction.match_strong` is written only by
+  the engine).
+- The backup rule = `actuals.backup_level` through
+  `routes.receipts.backup_levels(pid)` (never a private copy): red "Needs
+  backup" (coded, no receipt / invoice / written `no_charge_reason`) BLOCKS
+  wrap (`project_wrap` refuses, wrap review disables the button); yellow
+  "No backup" (refund / credit, `is_refund_or_credit`) never blocks; green
+  otherwise. Backup numbers are the charge number + a letter
+  (`project_codes.backup_label`, `expense_evidence.backup_index`, Alembic
+  0035; `transaction.backup_seq_last` so a letter is never reused).
+- Receipt register (`routes/receipt_register.py`,
+  `/projects/<pid>/receipt-register`, More → Receipt register): one row per
+  coded charge (`register_rows`), by number or by budget line (`by_line`),
+  Excel (`register_sheets`), PDF binder (background job: register index +
+  every backup stamped with its number, parts of 150 pages filed under
+  `01_ADMIN/WRAP BOOK/RECEIPT BINDER`). The wrap file name
+  (`wrap_name`: `{number}-{letter}_{yymmdd}_{vendor}_{total}`) is only
+  SHOWN — no file is renamed until the owner confirms the letter style.
+- Long jobs = `jobs.py` + `background_job` (Alembic 0035 + essential pass):
+  `@jobs.handler(kind)`, `jobs.start`, `jobs.beat` (heartbeat + progress,
+  raises `Cancelled`), `jobs.ensure_running` (a stale job is resumed by
+  whichever worker is asked — handlers must be resumable). Tests set
+  `app.config['JOBS_SYNC']`. Used by the bulk receipt import
+  (`routes/receipt_import.py`, five lists) and the binder. Never hold a
+  long loop inside a request (gunicorn timeout 120 s).
+
 ## Splitting app.py (M1, ongoing)
 Route slices move to `routes/<name>.py` — plain modules using `@app.route` on
 the SAME app object (endpoint names/URLs unchanged; NO blueprints — url_for

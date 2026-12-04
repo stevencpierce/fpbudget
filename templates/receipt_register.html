@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Receipt register — {{ project.name }} — FPBudget{% endblock %}
+
+{# ══════════════════════════════════════════════════════════════════════════
+   Receipt register (Receipts handoff, 2026-12-04): every coded charge with
+   its number and its backup, by number or by budget line; red = Needs
+   backup (blocks wrap), yellow = a refund with no backup (does not).
+   Export Excel; build the PDF binder (a background job, polled).
+   Routes + rules: routes/receipt_register.py.
+   ══════════════════════════════════════════════════════════════════════ #}
+{% block content %}
+<style>
+  .rr-page { max-width: 1280px; margin: 0 auto; padding: 0 0 60px; }
+  .rr-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 12px; }
+  .rr-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--border);
+             background: var(--bg-2); color: var(--text-muted); font-size: .82rem; text-decoration: none; }
+  .rr-chip.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--bg-2)); }
+  .rr-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .rr-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .rr-dot.red { background: var(--red); } .rr-dot.yellow { background: var(--yellow); } .rr-dot.green { background: var(--green); }
+  .rr-sp { flex: 1; }
+  .rr-wrapx { overflow-x: auto; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+  .rr-tbl { width: 100%; border-collapse: collapse; font-size: .82rem; }
+  .rr-tbl th, .rr-tbl td { text-align: left; padding: 7px 10px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, var(--bg-2)); vertical-align: top; }
+  .rr-tbl th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); position: sticky; top: 0; background: var(--bg-2); }
+  .rr-tbl td.num, .rr-tbl th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rr-no { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; white-space: nowrap; }
+  .rr-flag { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: .72rem; font-weight: 600; }
+  .rr-flag.red { color: var(--red); background: color-mix(in srgb, var(--red) 14%, var(--bg-2)); }
+  .rr-flag.yellow { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 16%, var(--bg-2)); }
+  .rr-muted { color: var(--text-muted); }
+  .rr-group td { background: var(--bg-3); font-weight: 600; }
+  .rr-binder { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px 16px; margin: 0 0 12px; font-size: .85rem; }
+  .rr-prog { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 8px 0; max-width: 420px; }
+  .rr-prog > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .rr-binder ul { margin: 6px 0 0; padding-left: 18px; }
+</style>
+{% with nav_project=project, nav_active='register' %}{% include "_project_nav.html" %}{% endwith %}
+<div class="pay-page rr-page">
+  <div class="pay-head">
+    <div class="pay-crumbs">
+      <a href="{{ url_for('dashboard') }}">FPBudget</a><span class="sep">/</span>
+      <span class="cur">{{ project.name }} · Receipt register</span>
+    </div>
+    <div class="pay-actions">
+      <a class="pay-btn" href="{{ url_for('receipt_register_xlsx', pid=project.id) }}">Export Excel</a>
+      {% if can_edit %}<button type="button" class="pay-btn" id="rr-binder-btn">Build PDF binder</button>{% endif %}
+    </div>
+  </div>
+
+  <div class="rr-binder" id="rr-binder" hidden aria-live="polite"></div>
+
+  <div class="rr-bar">
+    <a class="rr-chip{{ ' on' if by == 'number' }}" href="{{ url_for('receipt_register', pid=project.id, show=show) }}">By number</a>
+    <a class="rr-chip{{ ' on' if by == 'line' }}" href="{{ url_for('receipt_register', pid=project.id, by='line', show=show) }}">By budget line</a>
+    <span class="rr-sp"></span>
+    <a class="rr-chip{{ ' on' if not show }}" href="{{ url_for('receipt_register', pid=project.id, by=by if by == 'line' else none) }}">All <b>{{ counts.red + counts.yellow + counts.green }}</b></a>
+    <a class="rr-chip{{ ' on' if show == 'red' }}" href="{{ url_for('receipt_register', pid=project.id, by=by if by == 'line' else none, show='red') }}"><span class="rr-dot red"></span>Needs backup <b>{{ counts.red }}</b></a>
+    <a class="rr-chip{{ ' on' if show == 'yellow' }}" href="{{ url_for('receipt_register', pid=project.id, by=by if by == 'line' else none, show='yellow') }}"><span class="rr-dot yellow"></span>No backup (refund) <b>{{ counts.yellow }}</b></a>
+  </div>
+  {% if counts.red %}
+  <p class="rr-muted" style="font-size:.82rem;margin:0 0 10px">{{ counts.red }} charge{{ '' if counts.red == 1 else 's' }} need{{ 's' if counts.red == 1 else '' }} backup before this project can wrap.
+    <a href="/projects/{{ project.id }}/actuals?show=needs_backup">Fix them in Actuals</a></p>
+  {% endif %}
+
+  {% macro backup_cell(r) -%}
+    {% if r.backups %}{% for b in r.backups %}<div><a href="/docs/upload/{{ b.doc_id }}/raw" target="_blank" rel="noopener">{{ b.name }}</a>{% if b.label and b.label != r.number %} <span class="rr-muted">{{ b.label }}</span>{% endif %}
+      {% if b.wrap_name %}<br><span class="rr-muted" title="File name at wrap">→ {{ b.wrap_name }}</span>{% endif %}</div>{% endfor %}
+    {% elif r.reason %}<span class="rr-muted">Reason: {{ r.reason }}</span>
+    {% else %}<span class="rr-flag {{ r.level }}">{{ r.status }}</span>{% endif %}
+  {%- endmacro %}
+
+  <div class="rr-wrapx">
+  <table class="rr-tbl">
+    <thead><tr><th>No.</th><th>Date</th><th>Vendor</th><th class="num">Amount</th><th>Paid with</th><th>Backup file name</th>{% if by == 'number' %}<th>Budget line</th>{% endif %}</tr></thead>
+    <tbody>
+    {% if by == 'line' %}
+      {% for g in groups %}
+      <tr class="rr-group"><td colspan="3">{{ g.label }}</td><td class="num">{{ '{:,.2f}'.format(g.actual) }}</td><td colspan="2">{{ g.count }} charge{{ '' if g.count == 1 else 's' }}</td></tr>
+        {% for r, amt in g.rows %}
+        <tr><td class="rr-no">{{ r.number or '—' }}</td><td>{{ r.date or '—' }}</td><td>{{ r.vendor }}</td>
+          <td class="num">{{ '{:,.2f}'.format(amt) }}{% if amt != r.amount %}<br><span class="rr-muted">of {{ '{:,.2f}'.format(r.amount) }}</span>{% endif %}</td>
+          <td>{{ r.paid_with or '—' }}</td><td>{{ backup_cell(r) }}</td></tr>
+        {% endfor %}
+      {% endfor %}
+    {% else %}
+      {% for r in rows %}
+      <tr><td class="rr-no">{{ r.number or '—' }}</td><td>{{ r.date or '—' }}</td><td>{{ r.vendor }}</td>
+        <td class="num">{{ '{:,.2f}'.format(r.amount) }}</td><td>{{ r.paid_with or '—' }}</td><td>{{ backup_cell(r) }}</td>
+        <td>{% for pz in r.pieces %}<div>{{ pz.label }}{% if r.pieces | length > 1 %} <span class="rr-muted">{{ '{:,.2f}'.format(pz.amount) }}</span>{% endif %}</div>{% endfor %}</td></tr>
+      {% endfor %}
+    {% endif %}
+    {% if not rows %}<tr><td colspan="7" class="rr-muted">No coded charges{% if show %} in this view{% endif %}.</td></tr>{% endif %}
+    </tbody>
+    {% if rows %}<tfoot><tr><td colspan="3"><b>{{ rows | length }} charge{{ '' if rows | length == 1 else 's' }}</b></td><td class="num"><b>{{ '{:,.2f}'.format(total) }}</b></td><td colspan="3"></td></tr></tfoot>{% endif %}
+  </table>
+  </div>
+  <p class="rr-muted" style="font-size:.78rem;margin-top:10px">A number is never reused or changed. Files keep their current names until wrap; the name after the arrow is what each backup will be called then.</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var box = document.getElementById('rr-binder'), btn = document.getElementById('rr-binder-btn');
+  var base = '/projects/{{ project.id }}/receipt-register/', timer = null;
+  function show(j) {
+    if (!j || !j.id) { box.hidden = true; return; }
+    box.hidden = false;
+    var pr = j.progress || {}, running = j.status === 'queued' || j.status === 'running';
+    var html = '';
+    if (running) {
+      var pct = pr.total ? Math.round(100 * (pr.done || 0) / pr.total) : 3;
+      html = '<b>Building the PDF binder</b> ' + (pr.total != null ? (pr.done || 0) + ' of ' + pr.total + ' backups' : '') +
+        '<div class="rr-prog"><i style="width:' + pct + '%"></i></div><span class="rr-muted">This runs in the background. You can leave this page.</span>';
+    } else if (j.status === 'done') {
+      html = '<b>PDF binder</b> <span class="rr-muted">built ' + FP.esc((j.finished_at || '').slice(0, 10)) + ': the register, then every backup in number order.</span><ul>' +
+        (j.parts || []).map(function (p) {
+          return '<li><a href="' + p.url + '">' + FP.esc(p.name) + '</a> <span class="rr-muted">' + (p.pages || 0) + ' pages' +
+            (p.first ? ' · ' + FP.esc(p.first) + ' to ' + FP.esc(p.last) : '') + (p.in_dropbox ? ' · filed in Dropbox' : '') + '</span></li>';
+        }).join('') + '</ul>' +
+        ((j.missing || []).length ? '<p class="rr-muted">' + j.missing.length + ' file(s) could not be opened and have a note page instead: ' +
+          j.missing.slice(0, 8).map(function (m) { return FP.esc(m.label); }).join(', ') + '</p>' : '');
+    } else {
+      html = '<b>The binder stopped.</b> ' + FP.esc(j.error || j.status);
+    }
+    box.innerHTML = html;
+    if (btn) { btn.disabled = running; btn.textContent = j.status === 'done' ? 'Build it again' : 'Build PDF binder'; }
+    clearTimeout(timer);
+    if (running) timer = setTimeout(poll, 3000);
+  }
+  function poll() {
+    fetch(base + 'binder.json', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(show)
+      .catch(function () { timer = setTimeout(poll, 6000); });
+  }
+  if (btn) btn.addEventListener('click', function () {
+    if (!confirm('Build the PDF binder? It puts the register first, then every backup in number order with its number on each page. No file is renamed.')) return;
+    btn.disabled = true;
+    fetch(base + 'binder', { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': (document.querySelector('meta[name=csrf-token]') || {}).content || '' }, body: '{}' })
+      .then(function (r) { return r.json(); }).then(show).catch(function () { btn.disabled = false; });
+  });
+  poll();
+})();
+</script>
+{% endblock %}

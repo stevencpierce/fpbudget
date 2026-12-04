@@ -88,12 +88,37 @@
     </div>
   </div>
 
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+  <div class="explain" style="border-left-color:{{ '#b91c1c' if cat == 'error' else '#15803d' }}">{{ msg }}</div>
+  {% endfor %}
+  {% set bc = backup_counts or {'red': 0, 'yellow': 0} %}
+  <h2 id="backup-rule">Backup</h2>
+  <div class="cards">
+    <div class="card">
+      <div class="v {{ 'bad' if bc.red else 'ok' }}">{{ bc.red }}</div>
+      <div class="l">Needs backup (blocks wrap)</div>
+    </div>
+    <div class="card">
+      <div class="v {{ 'warn' if bc.yellow else 'ok' }}">{{ bc.yellow }}</div>
+      <div class="l">Refunds with no backup (does not block)</div>
+    </div>
+  </div>
+  {% if bc.red %}
+  <div class="explain" style="border-left-color:#b91c1c">
+    <b>{{ bc.red }} charge{{ '' if bc.red == 1 else 's' }} still need{{ 's' if bc.red == 1 else '' }} backup.</b>
+    Each needs a receipt or invoice, or a written reason, before the project can wrap.
+    <a href="{{ url_for('receipt_register', pid=project.id, show='red') }}">See them in the receipt register</a> ·
+    <a href="/projects/{{ project.id }}/actuals?show=needs_backup">Fix them in Actuals</a>
+  </div>
+  {% endif %}
+
   <div class="actions">
     <a class="btn btn-book" href="{{ url_for('project_wrap_book_pdf', pid=project.id) }}">📕 Download Wrap Book (PDF)</a>
+    <a class="btn btn-book" href="{{ url_for('receipt_register', pid=project.id) }}">Receipt register</a>
     <form method="POST" action="{{ url_for('project_wrap', pid=project.id) }}" style="margin:0"
           onsubmit="return confirm('Wrap {{ project.name | e }}? The Wrap Book PDF will be generated and filed, then the Dropbox folder moves to _WRAPPED PROJECTS.')">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="btn btn-wrap">✅ Wrap project</button>
+      <button type="submit" class="btn btn-wrap"{% if bc.red %} disabled style="opacity:.5;cursor:not-allowed" title="Needs backup blocks wrap"{% endif %}>✅ Wrap project</button>
     </form>
     <span class="muted" style="font-size:9.5pt">You can re-open the Wrap Book any time — wrapped
       projects stay fully readable.</span>

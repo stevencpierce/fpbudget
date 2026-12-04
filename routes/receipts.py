@@ -257,20 +257,19 @@ def receipt_counts(rows):
     return c
 
 
-def needs_backup_counts(pid):
-    """{'red': n, 'yellow': n} — the project's coded charges with no
-    backup and no reason, by the backup rule (actuals.backup_level): red
-    blocks wrap, yellow (refund / credit) does not. Own rows only: a
-    coded charge is always claimed."""
+def backup_levels(pid):
+    """{txn_id: {'level', 'txn', 'reason'}} for the project's own charges —
+    THE backup rule (actuals.backup_level) applied to every row: 'red'
+    (Needs backup, blocks wrap), 'yellow' (refund / credit, never blocks),
+    'green' (a receipt, an invoice, or a written reason), None (not coded
+    here / Not project). Own rows only: a coded charge is always claimed."""
     rows = (Transaction.query
             .filter(Transaction.project_id == pid,
-                    Transaction.not_project_expense == False,           # noqa: E712
                     Transaction.backup_of_txn_id.is_(None),
-                    Transaction.parent_transaction_id.is_(None),
-                    db.or_(Transaction.no_charge_reason.is_(None), Transaction.no_charge_reason == ''))
+                    Transaction.parent_transaction_id.is_(None))
             .all())
     if not rows:
-        return {'red': 0, 'yellow': 0}
+        return {}
     ids = [t.id for t in rows]
     with_ev, split = set(), set()
     for i in range(0, len(ids), 500):
@@ -282,16 +281,27 @@ def needs_backup_counts(pid):
     kids = {r[0] for r in db.session.query(Transaction.parent_transaction_id)
             .filter(Transaction.project_id == pid,
                     Transaction.parent_transaction_id.isnot(None)).all()}
-    out = {'red': 0, 'yellow': 0}
+    out = {}
     for t in rows:
         if t.source == 'doc_upload' and t.activated_at is None:
             continue
         assigned = bool(t.budget_line_id or t.account_code or t.id in split or t.id in kids)
-        has = (t.id in with_ev) or bool(t.doc_upload_id and (
+        reason = (t.no_charge_reason or '').strip() or None
+        has = bool(reason) or (t.id in with_ev) or bool(t.doc_upload_id and (
             t.source == 'doc_upload' or (t.match_status or '') == 'confirmed'))
-        lvl = actuals.backup_level(t, assigned=assigned, has_backup=has)
-        if lvl in out:
-            out[lvl] += 1
+        out[t.id] = {'level': actuals.backup_level(t, assigned=assigned, has_backup=has,
+                                                   excluded=bool(t.not_project_expense)),
+                     'txn': t, 'reason': reason}
+    return out
+
+
+def needs_backup_counts(pid):
+    """{'red': n, 'yellow': n} — coded charges with no backup and no
+    reason, from backup_levels: red blocks wrap, yellow does not."""
+    out = {'red': 0, 'yellow': 0}
+    for v in backup_levels(pid).values():
+        if v['level'] in out:
+            out[v['level']] += 1
     return out
 
 

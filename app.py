@@ -6056,6 +6056,12 @@ def project_wrap_review(pid):
     exceptions to clean up, and the buttons to download the book or wrap."""
     _require_project_role(pid, 'editor')
     data = _build_wrap_book_data(pid)
+    try:
+        from routes.receipts import needs_backup_counts
+        data["backup_counts"] = needs_backup_counts(pid)
+    except Exception:
+        db.session.rollback()
+        data["backup_counts"] = {'red': 0, 'yellow': 0}
     return render_template("wrap_review.html", **data)
 
 
@@ -6103,6 +6109,20 @@ def _move_flash(mv):
 @login_required
 def project_wrap(pid):
     p = ProjectSheet.query.get_or_404(pid)
+    # The backup rule (2026-12-04): a coded charge with no receipt, invoice
+    # or written reason ("Needs backup", red) blocks wrap. Refunds and
+    # credits with no backup (yellow) do not.
+    try:
+        from routes.receipts import needs_backup_counts
+        _red = needs_backup_counts(pid).get('red', 0)
+    except Exception:
+        logging.exception("[wrap] backup check failed for pid=%s", pid)
+        db.session.rollback()
+        _red = 0
+    if _red:
+        flash(f"{_red} charge{'s' if _red != 1 else ''} still need{'s' if _red == 1 else ''} backup. "
+              "Attach a receipt or invoice, or write the reason, then wrap.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
     # Wrap ≠ archive (owner 2026-10-08): wrapping generates the Wrap Book
     # (final cost report + line↔backup ledger + exceptions) and files it
     # into the project's Dropbox folder BEFORE the folder moves to
@@ -39201,6 +39221,7 @@ import routes.project_setup  # noqa: E402,F401
 import routes.funding_backfill  # noqa: E402,F401
 import routes.receipt_import  # noqa: E402,F401
 import routes.receipts  # noqa: E402,F401
+import routes.receipt_register  # noqa: E402,F401
 
 
 if __name__ == "__main__":

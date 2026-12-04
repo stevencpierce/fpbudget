@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+{# The receipt binder's index (Receipts handoff, 2026-12-04): the register,
+   then (in the binder) every backup in number order, each page stamped
+   with its number. Built by routes/receipt_register.py. #}
+<style>
+  @page { size: Letter landscape; margin: 12mm; @bottom-right { content: counter(page); font-size: 8pt; color: #666; } }
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 8.5pt; color: #111; }
+  h1 { font-size: 15pt; margin: 0 0 2px; } h2 { font-size: 11pt; margin: 18px 0 6px; }
+  .meta { color: #555; margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; border-bottom: 1.2px solid #111; padding: 3px 5px; font-size: 7.5pt; text-transform: uppercase; }
+  td { padding: 3px 5px; border-bottom: .4px solid #ccc; vertical-align: top; }
+  .num { text-align: right; white-space: nowrap; }
+  .red { color: #b91c1c; font-weight: 700; } .yellow { color: #92400e; font-weight: 700; }
+  tr { page-break-inside: avoid; }
+</style></head><body>
+<h1>Receipt register: {{ project.name }}</h1>
+<div class="meta">{% if project.project_code %}{{ project.project_code }} · {% endif %}{{ rows | length }} charges · ${{ '{:,.2f}'.format(total) }} · as of {{ stamp }}
+  {% if counts.red %} · <span class="red">{{ counts.red }} need backup</span>{% endif %}{% if counts.yellow %} · <span class="yellow">{{ counts.yellow }} refunds with no backup</span>{% endif %}</div>
+<table>
+  <thead><tr><th>No.</th><th>Date</th><th>Vendor</th><th class="num">Amount</th><th>Paid with</th><th>Backup</th><th>Budget line</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr><td>{{ r.number or '' }}</td><td>{{ r.date or '' }}</td><td>{{ r.vendor }}</td><td class="num">{{ '{:,.2f}'.format(r.amount) }}</td>
+    <td>{{ r.paid_with }}</td>
+    <td>{% if r.backups %}{% for b in r.backups %}{{ b.label or '' }} {{ b.name }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+        {% elif r.reason %}Reason: {{ r.reason }}{% else %}<span class="{{ r.level }}">{{ r.status }}</span>{% endif %}</td>
+    <td>{% for pz in r.pieces %}{{ pz.label }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h2>By budget line</h2>
+<table style="width:60%">
+  <thead><tr><th>Budget line</th><th class="num">Charges</th><th class="num">Actual</th></tr></thead>
+  <tbody>{% for g in groups %}<tr><td>{{ g.label }}</td><td class="num">{{ g.count }}</td><td class="num">{{ '{:,.2f}'.format(g.actual) }}</td></tr>{% endfor %}</tbody>
+</table>
+</body></html>

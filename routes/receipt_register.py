@@ -1,0 +1,452 @@
+"""The receipt register (Receipts handoff, 2026-12-04) — the Wrap tab's
+list of every charge coded to a project with its number and its backup.
+
+  GET  /projects/<pid>/receipt-register            the page (?by=line)
+  GET  /projects/<pid>/receipt-register.json       the same rows as data
+  GET  /projects/<pid>/receipt-register.xlsx       one row per charge + a
+                                                   second sheet totalling
+                                                   each budget line
+  POST /projects/<pid>/receipt-register/binder     start the PDF binder
+                                                   (background job)
+  GET  /projects/<pid>/receipt-register/binder.json   its progress / parts
+  GET  /projects/<pid>/receipt-register/binder/<jid>/part/<n>.pdf
+
+Rules it reads, never copies: the backup rule (routes.receipts.
+backup_levels → actuals.backup_level), numbers (project_codes.ref_labels /
+backup_label), paid with (actuals.funding_account), amounts
+(actuals.signed_amount_value). Reading the register numbers anything coded
+since the last flush (assign_ref_numbers / assign_backup_indexes) — numbers
+are never reused or renumbered.
+
+The wrap file name ({number}-{index}_{date}_{vendor}_{total}) is SHOWN
+here; the files themselves are renamed only at wrap, and only once the
+owner has confirmed the index letter style (not built yet — see
+wrap_name).
+
+Module pattern: routes/__init__.py (plain @app.route on the same app,
+imported at the bottom of app.py).
+"""
+import io
+import logging
+import os
+import re
+import tempfile
+from datetime import datetime
+
+from flask import Response, abort, jsonify, render_template, request, send_file
+from flask_login import current_user, login_required
+
+import app as core
+from app import app, _log_activity, _require_project_role
+from models import (db, BackgroundJob, BudgetLine, DocUpload, ExpenseEvidence, ProjectSheet,
+                    Transaction, TransactionSplit)
+import actuals
+import jobs
+import project_codes as pc
+from routes import receipts as rc
+
+log = logging.getLogger(__name__)
+
+BINDER_KIND = 'receipt_binder'
+BINDER_PART_PAGES = 150
+LEVEL_LABEL = {'red': 'Needs backup', 'yellow': 'No backup', 'green': 'Backed up'}
+
+
+def _line_label(ln):
+    return f"{ln.account_code} · {(ln.description or ln.account_name or 'untitled')[:70]}"
+
+
+def _clean(s, n=40):
+    s = re.sub(r'[^A-Za-z0-9 &\-]+', ' ', s or '')
+    return re.sub(r'\s+', ' ', s).strip()[:n].strip() or 'Unknown'
+
+
+def wrap_name(label, txn_date, vendor, amount, filename):
+    """The backup's file name at wrap: CL-313-0147-A_250601_Uber_23.10.pdf.
+    Shown on the register; nothing is renamed before wrap."""
+    ext = (os.path.splitext(filename or '')[1] or '').lower()
+    d = (txn_date or '')[:10].replace('-', '')[2:] or 'nodate'
+    return f"{label}_{d}_{_clean(vendor)}_{abs(float(amount or 0)):.2f}{ext}"
+
+
+def register_rows(pid):
+    """One dict per coded charge, in number order: {id, number, seq, date,
+    vendor, amount, paid_with, level, status, reason, backups: [{doc_id,
+    label, name, wrap_name}], pieces: [{key, label, amount}]}.
+    Numbers anything not yet numbered; the caller commits."""
+    pc.assign_ref_numbers(pid)
+    pc.assign_backup_indexes(pid=pid)
+    db.session.flush()
+    levels = {tid: v for tid, v in rc.backup_levels(pid).items() if v['level']}
+    if not levels:
+        return []
+    txns = [v['txn'] for v in levels.values()]
+    for t in txns:
+        db.session.refresh(t)
+    ids = [t.id for t in txns]
+    refs = pc.ref_labels(txns)
+    ev, splits, kids = {}, {}, {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for e in (ExpenseEvidence.query.filter(ExpenseEvidence.transaction_id.in_(chunk))
+                  .order_by(ExpenseEvidence.backup_index, ExpenseEvidence.id).all()):
+            ev.setdefault(e.transaction_id, []).append(e)
+        for sp in TransactionSplit.query.filter(TransactionSplit.transaction_id.in_(chunk)).all():
+            splits.setdefault(sp.transaction_id, []).append(sp)
+        for k in Transaction.query.filter(Transaction.parent_transaction_id.in_(chunk)).all():
+            kids.setdefault(k.parent_transaction_id, []).append(k)
+    doc_ids = {e.doc_upload_id for es in ev.values() for e in es} | {t.doc_upload_id for t in txns if t.doc_upload_id}
+    docs = {d.id: d for d in DocUpload.query.filter(DocUpload.id.in_(doc_ids)).all()} if doc_ids else {}
+    line_ids = ({t.budget_line_id for t in txns if t.budget_line_id}
+                | {sp.budget_line_id for s in splits.values() for sp in s if sp.budget_line_id}
+                | {k.budget_line_id for s in kids.values() for k in s if k.budget_line_id})
+    lines = {ln.id: ln for ln in BudgetLine.query.filter(BudgetLine.id.in_(line_ids)).all()} if line_ids else {}
+    try:
+        acct = actuals.account_index()
+    except Exception:
+        acct = None
+
+    def target(line_id, code):
+        if line_id and line_id in lines:
+            return f"line:{line_id}", _line_label(lines[line_id])
+        if code:
+            return f"sec:{code}", f"Section {code}"
+        return "none", "No line"
+
+    out = []
+    for t in txns:
+        amt = actuals.signed_amount_value(t.amount, t.is_expense) or 0.0
+        sign = -1.0 if amt < 0 else 1.0
+        ref = refs.get(t.id)
+        backups, seen = [], set()
+        for e in ev.get(t.id, []):
+            d = docs.get(e.doc_upload_id)
+            if d is None or e.doc_upload_id in seen:
+                continue
+            seen.add(d.id)
+            label = pc.backup_label(ref, e.backup_index) or ref
+            nm = d.filed_filename or d.original_filename or f"Upload #{d.id}"
+            backups.append({"doc_id": d.id, "label": label, "name": nm,
+                            "wrap_name": wrap_name(label, t.txn_date, t.vendor, amt, nm) if label else None})
+        if t.doc_upload_id and t.doc_upload_id not in seen and t.doc_upload_id in docs and (
+                t.source == 'doc_upload' or (t.match_status or '') == 'confirmed'):
+            d = docs[t.doc_upload_id]
+            nm = d.filed_filename or d.original_filename or f"Upload #{d.id}"
+            backups.append({"doc_id": d.id, "label": ref, "name": nm,
+                            "wrap_name": wrap_name(ref, t.txn_date, t.vendor, amt, nm) if ref else None})
+        pieces = []
+        for sp in splits.get(t.id, []):
+            k, lb = target(sp.budget_line_id, getattr(sp, 'account_code', None))
+            pieces.append({"key": k, "label": lb, "amount": round(sign * abs(float(sp.amount or 0)), 2)})
+        for kd in kids.get(t.id, []):
+            k, lb = target(kd.budget_line_id, kd.account_code)
+            pieces.append({"key": k, "label": lb,
+                           "amount": round(actuals.signed_amount_value(kd.amount, kd.is_expense) or 0.0, 2)})
+        if not pieces:
+            k, lb = target(t.budget_line_id, t.account_code)
+            pieces.append({"key": k, "label": lb, "amount": round(amt, 2)})
+        try:
+            fa = actuals.funding_account(t, acct) or {}
+        except Exception:
+            fa = {}
+        lvl = levels[t.id]['level']
+        out.append({"id": t.id, "number": ref, "seq": t.ref_seq,
+                    "date": (t.txn_date or '')[:10] or None, "vendor": t.vendor or '—',
+                    "amount": round(amt, 2), "paid_with": fa.get('label') or '',
+                    "level": lvl, "status": LEVEL_LABEL[lvl], "reason": levels[t.id]['reason'],
+                    "backups": backups, "pieces": pieces})
+    out.sort(key=lambda r: (r["seq"] is None, r["seq"] or 0, r["date"] or '', r["id"]))
+    return out
+
+
+def by_line(rows):
+    """[{key, label, count, actual, rows: [(row, piece amount)]}] in budget
+    order (account code text), 'No line' last."""
+    groups = {}
+    for r in rows:
+        for pz in r["pieces"]:
+            g = groups.setdefault(pz["key"], {"key": pz["key"], "label": pz["label"],
+                                              "count": 0, "actual": 0.0, "rows": []})
+            g["count"] += 1
+            g["actual"] = round(g["actual"] + pz["amount"], 2)
+            g["rows"].append((r, pz["amount"]))
+    return sorted(groups.values(), key=lambda g: (g["key"] == 'none', g["label"]))
+
+
+def _counts(rows):
+    c = {'red': 0, 'yellow': 0, 'green': 0}
+    for r in rows:
+        c[r["level"]] += 1
+    return c
+
+
+def _stem(p):
+    return p.project_code or f"project-{p.id}"
+
+
+# ── screens ──────────────────────────────────────────────────────────────
+
+@app.route("/projects/<int:pid>/receipt-register")
+@login_required
+def receipt_register(pid):
+    _require_project_role(pid, 'viewer')
+    p = ProjectSheet.query.get_or_404(pid)
+    rows = register_rows(pid)
+    db.session.commit()
+    by = 'line' if request.args.get('by') == 'line' else 'number'
+    show = request.args.get('show') if request.args.get('show') in ('red', 'yellow') else None
+    counts = _counts(rows)
+    shown = [r for r in rows if not show or r["level"] == show]
+    return render_template("receipt_register.html", project=p, rows=shown, by=by, show=show,
+                           groups=by_line(shown) if by == 'line' else [], counts=counts,
+                           total=round(sum(r["amount"] for r in shown), 2),
+                           can_edit=core._user_project_role(pid) in ('owner', 'editor'))
+
+
+@app.route("/projects/<int:pid>/receipt-register.json")
+@login_required
+def receipt_register_json(pid):
+    _require_project_role(pid, 'viewer')
+    ProjectSheet.query.get_or_404(pid)
+    rows = register_rows(pid)
+    db.session.commit()
+    return jsonify({"rows": rows, "counts": _counts(rows),
+                    "lines": [{k: g[k] for k in ('key', 'label', 'count', 'actual')} for g in by_line(rows)]})
+
+
+def register_sheets(rows):
+    reg = [["No.", "Date", "Vendor", "Amount", "Paid with", "Backup number", "Backup file name",
+            "File name at wrap", "Budget line", "Status", "Reason"]]
+    for r in rows:
+        reg.append([r["number"] or '', r["date"] or '', r["vendor"], r["amount"], r["paid_with"],
+                    ", ".join(b["label"] or '' for b in r["backups"]),
+                    ", ".join(b["name"] for b in r["backups"]),
+                    ", ".join(b["wrap_name"] or '' for b in r["backups"]),
+                    "; ".join(pz["label"] for pz in r["pieces"]),
+                    r["status"], r["reason"] or ''])
+    lines = [["Budget line", "Charges", "Actual"]]
+    for g in by_line(rows):
+        lines.append([g["label"], g["count"], g["actual"]])
+    lines.append(["Total", len(rows), round(sum(r["amount"] for r in rows), 2)])
+    return {"Register": reg, "By line": lines}
+
+
+@app.route("/projects/<int:pid>/receipt-register.xlsx")
+@login_required
+def receipt_register_xlsx(pid):
+    import ledger_export as lx
+    _require_project_role(pid, 'viewer')
+    p = ProjectSheet.query.get_or_404(pid)
+    rows = register_rows(pid)
+    db.session.commit()
+    body = lx.ledger_xlsx(register_sheets(rows))
+    name = f"{_stem(p)}_receipt-register_{datetime.utcnow().strftime('%Y-%m-%d')}.xlsx"
+    return Response(body, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
+# ── the PDF binder (background job) ──────────────────────────────────────
+
+def _local_dir(job_id):
+    d = os.path.join(tempfile.gettempdir(), 'fp-binder', str(job_id))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _page_images(content, fname, width=1500):
+    """A backup's pages as RGB images (PDF through pypdfium2, HEIC through
+    pillow-heif). A generator: one page in memory at a time."""
+    from PIL import Image, ImageOps
+    if content[:4] == b'%PDF':
+        import pypdfium2 as pdfium
+        pdf = pdfium.PdfDocument(content)
+        try:
+            for i in range(len(pdf)):
+                pg = pdf[i]
+                scale = max(0.5, min(3.0, width / max(1.0, pg.get_size()[0])))
+                yield pg.render(scale=scale).to_pil().convert("RGB")
+        finally:
+            pdf.close()
+        return
+    ext = (os.path.splitext(fname or '')[1] or '').lower()
+    if ext in ('.heic', '.heif') or content[4:8] == b'ftyp':
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception:
+            pass
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(content))).convert("RGB")
+    if img.width > width:
+        img = img.resize((width, max(1, int(img.height * width / float(img.width)))), Image.LANCZOS)
+    yield img
+
+
+def _stamped_page_pdf(img, text):
+    """One page as a one-page PDF with the backup number in a band on top."""
+    from PIL import Image, ImageDraw, ImageFont
+    band = max(44, img.width // 26)
+    page = Image.new("RGB", (img.width, img.height + band), "white")
+    page.paste(img, (0, band))
+    try:
+        font = ImageFont.load_default(size=int(band * 0.6))
+    except TypeError:
+        font = ImageFont.load_default()
+    ImageDraw.Draw(page).text((int(band * 0.3), int(band * 0.15)), text, fill="black", font=font)
+    buf = io.BytesIO()
+    page.save(buf, format="PDF", resolution=150.0, quality=80)
+    return buf.getvalue()
+
+
+def _note_page_pdf(text):
+    from PIL import Image
+    return _stamped_page_pdf(Image.new("RGB", (1500, 300), "white"), text)
+
+
+def _store_part(p, job_id, name, data):
+    """File a binder part in the project's Dropbox folder (WRAP BOOK /
+    RECEIPT BINDER); without Dropbox, keep it on this server."""
+    try:
+        if p.dropbox_folder:
+            path = f"{core._project_root_for(p)}/01_ADMIN/WRAP BOOK/RECEIPT BINDER/{name}"
+            md = core._dbx_client().files_upload(data, path, autorename=True)
+            return {"dropbox": getattr(md, 'path_display', None) or path}
+    except Exception as ex:
+        log.warning("[binder] Dropbox filing failed, keeping it here: %s", ex)
+    path = os.path.join(_local_dir(job_id), name)
+    with open(path, 'wb') as fh:
+        fh.write(data)
+    return {"local": path}
+
+
+@jobs.handler(BINDER_KIND)
+def _run_binder(job):
+    from pypdf import PdfReader, PdfWriter
+    from weasyprint import HTML
+    prm = jobs.params(job)
+    pid = int(prm['pid'])
+    p = db.session.get(ProjectSheet, pid)
+    rows = register_rows(pid)
+    db.session.commit()
+    job = db.session.get(BackgroundJob, job.id)
+    items = [(r, b) for r in rows for b in r["backups"]]
+    res = jobs.result(job)
+    parts = res.setdefault('parts', [])
+    missing = res.setdefault('missing', [])
+    prog = jobs.progress(job) or {}
+    start = int(prog.get('next') or 0)
+    prog.update(phase='building', total=len(items), done=start)
+    jobs.beat(job, progress=prog, result=res)
+    stamp = datetime.utcnow().strftime('%Y-%m-%d')
+
+    def new_writer():
+        w = PdfWriter()
+        if not parts:
+            html = render_template("receipt_register_pdf.html", project=p, rows=rows,
+                                   groups=by_line(rows), counts=_counts(rows), stamp=stamp,
+                                   total=round(sum(r["amount"] for r in rows), 2))
+            w.append(PdfReader(io.BytesIO(HTML(string=html).write_pdf())))
+        return w
+
+    def flush(w, first, last):
+        buf = io.BytesIO()
+        w.write(buf)
+        name = f"{_stem(p)}_receipt-binder_{stamp}_part-{len(parts) + 1:02d}.pdf"
+        where = _store_part(p, job.id, name, buf.getvalue())
+        parts.append({"name": name, "pages": len(w.pages), "first": first, "last": last, **where})
+
+    with app.test_request_context():
+        w, first, i = new_writer(), None, start
+        while i < len(items):
+            r, b = items[i]
+            label = b["label"] or r["number"] or f"Charge {r['id']}"
+            text = f"{label}   {r['date'] or ''}   {r['vendor'][:40]}   {r['amount']:,.2f}"
+            first = first or label
+            d = db.session.get(DocUpload, b["doc_id"])
+            content, fname = core._docs_fetch_bytes(d) if d is not None else (None, None)
+            try:
+                if not content:
+                    raise ValueError('file not found')
+                for img in _page_images(content, fname):
+                    w.append(PdfReader(io.BytesIO(_stamped_page_pdf(img, text))))
+            except Exception as ex:
+                db.session.rollback()
+                missing.append({"label": label, "name": b["name"], "error": str(ex)[:160]})
+                w.append(PdfReader(io.BytesIO(_note_page_pdf(f"{text}   (file could not be opened: {b['name'][:60]})"))))
+            i += 1
+            if len(w.pages) >= BINDER_PART_PAGES or i == len(items):
+                flush(w, first, label)
+                w, first = PdfWriter(), None
+                prog['next'] = i
+            job = db.session.get(BackgroundJob, job.id)
+            prog.update(done=i, last=label)
+            jobs.beat(job, progress=prog, result=res)
+        if not parts:                      # nothing to bind: the register alone
+            flush(w, None, None)
+    job = db.session.get(BackgroundJob, job.id)
+    prog.update(phase='done', done=len(items))
+    jobs.beat(job, progress=prog, result=res)
+    try:
+        _log_activity(action='export', entity_type='project', entity_id=pid, entity_label=p.name,
+                      project_id=pid, after={'job_id': job.id, 'parts': [x["name"] for x in parts],
+                                             'backups': len(items), 'missing': len(missing)},
+                      note=f'Receipt binder built: {len(items)} backup(s) in {len(parts)} PDF file(s)'[:500])
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _binder_json(job):
+    if job is None:
+        return {"job_id": None}
+    res = jobs.result(job)
+    return {**jobs.job_json(job),
+            "parts": [{"n": i + 1, "name": x["name"], "pages": x.get("pages"), "first": x.get("first"),
+                       "last": x.get("last"), "in_dropbox": bool(x.get("dropbox")),
+                       "url": f"/projects/{job.project_id}/receipt-register/binder/{job.id}/part/{i + 1}.pdf"}
+                      for i, x in enumerate(res.get('parts') or [])],
+            "missing": res.get('missing') or []}
+
+
+@app.route("/projects/<int:pid>/receipt-register/binder", methods=["POST"])
+@login_required
+def receipt_register_binder_start(pid):
+    _require_project_role(pid, 'editor')
+    ProjectSheet.query.get_or_404(pid)
+    running = jobs.active(BINDER_KIND, pid)
+    if running is not None:
+        jobs.ensure_running(running)
+        return jsonify(_binder_json(running))
+    job = jobs.start(BINDER_KIND, pid, {'pid': pid}, user_id=current_user.id)
+    return jsonify(_binder_json(job))
+
+
+@app.route("/projects/<int:pid>/receipt-register/binder.json")
+@login_required
+def receipt_register_binder_status(pid):
+    _require_project_role(pid, 'viewer')
+    job = jobs.latest(BINDER_KIND, pid)
+    if job is not None:
+        jobs.ensure_running(job)
+    return jsonify(_binder_json(job))
+
+
+@app.route("/projects/<int:pid>/receipt-register/binder/<int:jid>/part/<int:n>.pdf")
+@login_required
+def receipt_register_binder_part(pid, jid, n):
+    _require_project_role(pid, 'viewer')
+    job = BackgroundJob.query.filter_by(id=jid, kind=BINDER_KIND, project_id=pid).first_or_404()
+    parts = jobs.result(job).get('parts') or []
+    if n < 1 or n > len(parts):
+        abort(404)
+    x = parts[n - 1]
+    if x.get('dropbox'):
+        try:
+            _md, resp = core._dbx_client().files_download(x['dropbox'])
+            return Response(resp.content, mimetype='application/pdf',
+                            headers={'Content-Disposition': f'attachment; filename="{x["name"]}"'})
+        except Exception as ex:
+            log.warning("[binder] part download failed: %s", ex)
+            return jsonify({"error": "This file is no longer where it was filed in Dropbox. Build the binder again."}), 404
+    if x.get('local') and os.path.exists(x['local']):
+        return send_file(x['local'], mimetype='application/pdf', as_attachment=True, download_name=x["name"])
+    return jsonify({"error": "This file is no longer on the server. Build the binder again."}), 404

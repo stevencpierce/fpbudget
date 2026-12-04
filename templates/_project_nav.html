@@ -98,6 +98,8 @@
         {{ _pane_tab('assumptions', 'assumptions', 'Assumptions', 'menu') }}
         {{ _pane_tab('activity', 'activity', 'Activity', 'menu') }}
         {{ _page_tab('setup', url_for('project_setup', pid=_pid), 'Project setup', 'menu') }}
+        {{ _page_tab('register', url_for('receipt_register', pid=_pid), 'Receipt register', 'menu') }}
+        {% if _role != 'viewer' %}{{ _page_tab('wrap', url_for('project_wrap_review', pid=_pid), 'Wrap', 'menu') }}{% endif %}
         {% if _role != 'viewer' %}
         {{ _pane_tab('import', 'import-tools', 'Import & Templates', 'menu') }}
         {% endif %}

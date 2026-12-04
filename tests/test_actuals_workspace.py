@@ -376,27 +376,31 @@ def test_strong_suggestion_approve_from_the_charge_row(seeded):
 
 
 def test_review_matches_approve_all_strong(seeded):
+    """Review matches opens the review pop-up (Receipts handoff, 2026-12-04);
+    bulk approve is the checkbox selection on the Receipts tab."""
     page, pid = seeded
     _reload_ws(page, pid, "unclaimed")
     chip = page.locator("#aw-reviewchip")
     if chip.is_hidden():
         pytest.skip("No suggested matches left to review on the seeded project.")
     chip.click()
-    page.wait_for_selector("#aw-review[open]")
-    pairs = page.locator("#aw-review .aw-rpair")
-    assert pairs.count() >= 1
-    expect(pairs.first.locator(".why")).to_contain_text("%")
+    page.wait_for_selector("dialog.rv[open]")
+    expect(page.locator("dialog.rv .rv-card").first).to_contain_text("%")
+    expect(page.locator("dialog.rv #rv-keys")).to_contain_text("confirm")
     take_step_screenshot(page, "actuals-ws-review-matches")
-    strong = page.locator("#aw-review .aw-rpair.strong").count()
-    btn = page.locator("#aw-review-allstrong")
-    if strong == 0:
-        expect(btn).to_be_disabled()
-        pytest.skip("No strong pair to approve in bulk.")
-    expect(btn).to_contain_text(f"({strong})")
-    btn.click()
-    page.wait_for_timeout(1500)
-    expect(page.locator("#aw-review .aw-rpair.strong")).to_have_count(0)
     page.keyboard.press("Escape")
+    expect(page.locator("dialog.rv[open]")).to_have_count(0)
+    _open_view(page, "receipts")
+    page.wait_for_selector("#aw-table .rc-strip")
+    all_btn = page.locator('#aw-table [data-ract="sel-all"]')
+    if all_btn.count() == 0:
+        pytest.skip("No strong pair to approve in bulk.")
+    all_btn.click()
+    approve = page.locator('#aw-table [data-ract="approve"]')
+    expect(approve).to_be_enabled()
+    page.once("dialog", lambda d: d.accept())
+    approve.click()
+    page.wait_for_timeout(1500)
     r = _fetch(page, f"/projects/{pid}/actuals/workspace.json")
     assert r["json"]["counts"]["strong_matches"] == 0
 
