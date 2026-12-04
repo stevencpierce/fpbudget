@@ -18,7 +18,7 @@
   'use strict';
   if (window.FPTray) return;
   const DB = 'fp-upload-tray', STORE = 'items', CONC = 3;
-  const esc = (window.FP && FP.esc) || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const esc = FP.esc;
   const tabId = Math.random().toString(36).slice(2);
   let items = [], el = null, open = true, offline = false, running = 0, isLeader = false, navigating = false;
   let summaries = {};     // pid → outcome

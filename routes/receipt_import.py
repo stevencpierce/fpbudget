@@ -40,7 +40,8 @@ from flask_login import current_user, login_required
 
 import app as core
 from app import app, maintenance_required, _log_activity
-from models import db, DocUpload, ProjectSheet, Transaction
+from models import db, BackgroundJob, DocUpload, ProjectSheet, Transaction, User
+import jobs
 import project_codes as pc
 
 log = logging.getLogger(__name__)
@@ -234,3 +235,202 @@ def receipt_import_match():
     counts = actuals.refresh_match_suggestions(p.id, days=days)
     return jsonify({'project': p.name, 'lookback_days': days, **(counts or {}),
                     'note': 'Suggested only. Confirm them in Actuals → Review matches.'})
+
+
+# ── The bulk import as a background job (Receipts handoff, 2026-12-04) ────
+# Choose Dropbox folders → read → review → done. The job runs in the
+# background (jobs.py: progress in the database, safe to leave, resumed if
+# its worker is recycled). Every file goes through the SAME pipeline as an
+# upload and the ONE matching engine; nothing in Dropbox is moved or
+# renamed; nothing is confirmed — a person approves the strong matches
+# with checkboxes (matches/confirm-bulk) or one by one in the pop-up.
+
+JOB_KIND = 'receipt_import'
+LISTS = (('strong', 'Strong matches'), ('look', 'Needs a look'), ('no_charge', 'No charge found'),
+         ('on_file', 'Already on file'), ('unreadable', 'Could not read'))
+
+
+def _name_index(pid):
+    """lower-cased file name → doc id, for "already on file"."""
+    idx = {}
+    for i, o, f in (db.session.query(DocUpload.id, DocUpload.original_filename, DocUpload.filed_filename)
+                    .filter(DocUpload.project_id == pid).all()):
+        for nm in (o, f):
+            if nm:
+                idx.setdefault(nm.strip().lower(), i)
+    return idx
+
+
+@jobs.handler(JOB_KIND)
+def _run_import(job):
+    import actuals
+    prm = jobs.params(job)
+    pid = int(prm['pid'])
+    p = db.session.get(ProjectSheet, pid)
+    user = db.session.get(User, job.created_by) if job.created_by else None
+    res = jobs.result(job)
+    items = res.setdefault('items', [])
+    seen = {it.get('path') for it in items}
+    prog = jobs.progress(job) or {}
+    prog.update(phase='listing', done=len(items))
+    jobs.beat(job, progress=prog)
+    todo = []
+    skipped = {}
+    for src in prm.get('source_paths') or []:
+        files, sk = _listing(src)
+        for k, v in sk.items():
+            if v:
+                skipped[k] = skipped.get(k, 0) + v
+        todo.extend(files)
+    prog.update(phase='reading', total=len(todo), skipped=skipped)
+    names = _name_index(pid)
+    dbx = core._dbx_client()
+    for e in todo:
+        path = (e.path_lower or e.path_display or '').lower()
+        if path in seen:
+            continue
+        row = {'name': e.name, 'path': path}
+        have = names.get((e.name or '').strip().lower())
+        if have:
+            row.update(status='already', upload_id=have)
+        else:
+            try:
+                _md, resp = dbx.files_download(e.path_display)
+                ctype = mimetypes.guess_type(e.name)[0] or 'application/octet-stream'
+                payload, code = core._ingest_document_bytes(pid, p, e.name, ctype, resp.content,
+                                                            uploader=user)
+                row.update(status=payload.get('status') or ('error' if code >= 400 else 'ok'),
+                           upload_id=payload.get('upload_id'), error=payload.get('error'))
+                if payload.get('upload_id'):
+                    names[(e.name or '').strip().lower()] = payload['upload_id']
+            except Exception as ex:
+                db.session.rollback()
+                row.update(status='error', error=f'{type(ex).__name__}: {ex}'[:300])
+                log.warning("[receipt import] %s failed: %s", e.path_display, ex)
+            job = db.session.get(BackgroundJob, job.id)
+        items.append(row)
+        seen.add(path)
+        prog.update(done=len(items), last=e.name)
+        jobs.beat(job, progress=prog, result=res)
+    prog.update(phase='matching')
+    jobs.beat(job, progress=prog, result=res)
+    try:
+        counts = actuals.refresh_match_suggestions(pid, days=_lookback_days(p))
+        res['match'] = {k: counts.get(k) for k in ('suggestions', 'cleared')} if counts else {}
+    except Exception as ex:
+        db.session.rollback()
+        res['match'] = {'error': str(ex)[:300]}
+    job = db.session.get(BackgroundJob, job.id)
+    prog.update(phase='done')
+    jobs.beat(job, progress=prog, result=res)
+    try:
+        _log_activity(action='import', entity_type='project', entity_id=pid, entity_label=p.name,
+                      project_id=pid,
+                      after={'source_paths': prm.get('source_paths'), 'files': len(items), 'job_id': job.id},
+                      note=f'Bulk receipt import: {len(items)} file(s) read from Dropbox; '
+                           f'matches are suggestions until approved'[:500])
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _job_payload(job):
+    """Progress + the five result lists + Needs backup before / after."""
+    import actuals
+    from routes import receipts as rc
+    prm, res = jobs.params(job), jobs.result(job)
+    pid = int(prm.get('pid') or job.project_id)
+    items = res.get('items') or []
+    ids = [it['upload_id'] for it in items if it.get('upload_id')]
+    rows = {r["doc_id"]: r for r in rc.receipt_rows(pid, ids)} if ids else {}
+    lists = {k: [] for k, _ in LISTS}
+    linked = 0
+    for it in items:
+        r = rows.get(it.get('upload_id'))
+        base = {"name": it.get('name'), "doc_id": it.get('upload_id'), "note": None}
+        if it.get('status') == 'error' or (not it.get('upload_id')):
+            lists['unreadable'].append({**base, "note": it.get('error') or 'Could not be read'})
+            continue
+        if r is None:
+            # Not a receipt / invoice after reading (or removed since).
+            d = db.session.get(DocUpload, it['upload_id'])
+            if d is None or (d.status or '') in ('deleted', 'duplicate') or d.deleted_at is not None:
+                lists['on_file'].append({**base, "note": 'A copy was already on file'})
+            else:
+                lists['look'].append({**base, "vendor": d.vendor, "amount": float(d.amount) if d.amount is not None else None,
+                                      "date": d.doc_date.isoformat() if d.doc_date else None,
+                                      "note": f'Filed as {d.category or "a document"}, not a receipt'})
+            continue
+        row = {**base, "vendor": r["vendor"], "amount": r["amount"], "date": r["date"],
+               "conflict": bool(r["conflict"]), "best": r["best"], "number": r["number"]}
+        b = rc.bucket(r)
+        if it.get('status') == 'already' and b not in ('linked',):
+            row["note"] = 'Already in this project'
+        if b == 'linked':
+            linked += 1
+            continue
+        if r["conflict"]:
+            row["note"] = 'File name and scan disagree'
+        lists[b].append(row)
+    bl = actuals.get_live_budget(pid)
+    return {**jobs.job_json(job), "pid": pid, "source_paths": prm.get('source_paths') or [],
+            "budget_id": (bl.id if bl else None),
+            "lists": lists, "labels": dict(LISTS), "linked": linked,
+            "counts": {k: len(v) for k, v in lists.items()},
+            "needs_backup": {"before": prm.get('needs_backup_before'),
+                             "after": rc.needs_backup_counts(pid)},
+            "match": res.get('match')}
+
+
+@app.route("/admin/actuals/receipt-import/start.json", methods=["POST"])
+@login_required
+@maintenance_required
+def receipt_import_start():
+    from routes import receipts as rc
+    b = _body()
+    p, err = _project(int(b.get('pid') or 0))
+    if err:
+        return jsonify({'error': err[0]}), err[1]
+    raw = b.get('source_paths') or [b.get('source_path')]
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    paths = [x for x in (_source(r) for r in raw if r and str(r).strip()) if x]
+    if not paths:
+        return jsonify({'error': 'Give at least one Dropbox folder to import from.'}), 400
+    running = jobs.active(JOB_KIND, p.id)
+    if running is not None:
+        jobs.ensure_running(running)
+        return jsonify({'ok': True, 'job_id': running.id, 'already_running': True})
+    job = jobs.start(JOB_KIND, p.id, {'pid': p.id, 'source_paths': paths,
+                                      'needs_backup_before': rc.needs_backup_counts(p.id)},
+                     user_id=current_user.id)
+    return jsonify({'ok': True, 'job_id': job.id})
+
+
+@app.route("/admin/actuals/receipt-import/job/<int:jid>.json")
+@login_required
+@maintenance_required
+def receipt_import_job(jid):
+    job = BackgroundJob.query.filter_by(id=jid, kind=JOB_KIND).first_or_404()
+    jobs.ensure_running(job)
+    if request.args.get('brief') and job.status in ('queued', 'running'):
+        return jsonify(jobs.job_json(job))
+    return jsonify(_job_payload(job))
+
+
+@app.route("/admin/actuals/receipt-import/job/<int:jid>/cancel", methods=["POST"])
+@login_required
+@maintenance_required
+def receipt_import_job_cancel(jid):
+    job = BackgroundJob.query.filter_by(id=jid, kind=JOB_KIND).first_or_404()
+    jobs.cancel(job)
+    return jsonify(jobs.job_json(job))
+
+
+@app.route("/admin/actuals/receipt-import/latest.json")
+@login_required
+@maintenance_required
+def receipt_import_latest():
+    pid = request.args.get('pid', type=int)
+    job = jobs.latest(JOB_KIND, pid) if pid else None
+    return jsonify({'job_id': job.id if job else None, 'status': job.status if job else None})

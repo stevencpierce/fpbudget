@@ -18,8 +18,8 @@
    has focus. Pinch and drag work on an iPad. */
 (function () {
   'use strict';
-  const esc = (window.FP && FP.esc) || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
-  const money = (window.FP && FP.money) || (n => (n < 0 ? '-$' : '$') + Math.abs(Number(n) || 0).toFixed(2));
+  const esc = FP.esc;
+  const money = FP.money;
   const shortDate = iso => {
     if (!iso) return '—';
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso); if (!m) return iso;

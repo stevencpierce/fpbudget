@@ -183,3 +183,57 @@ def test_estimate_and_non_admin_refused(ctx):
     _login(c, S["plain"])
     r = _post(c, "/admin/actuals/receipt-import/run.json", {"pid": S["live"], "source_path": SRC})
     assert r.status_code == 403
+
+
+# ── The background job (Receipts handoff, 2026-12-04) ──────────────────────
+
+def test_job_reads_folders_and_sorts_into_lists(ctx):
+    c = ctx["client"]
+    _login(c, S["admin"])
+    INGESTED.clear()
+    made = {}
+
+    def ingest(pid, project, filename, content_type, data, uploader=None, owner_payee=None):
+        INGESTED.append(filename)
+        if "Lyft" in filename:
+            return {"status": "error", "error": "unreadable scan"}, 422
+        d = DocUpload(project_id=pid, uploader_id=S["admin"], r2_key="k-job-" + filename,
+                      original_filename=filename, status="done", category="receipt",
+                      vendor=filename.split("_")[1], amount=10, doc_date=date(2025, 6, 1))
+        db.session.add(d)
+        db.session.commit()
+        made[filename] = d.id
+        return {"status": "ok", "upload_id": d.id}, 201
+
+    saved = fpapp._ingest_document_bytes
+    fpapp._ingest_document_bytes = ingest
+    ctx["app"].config["JOBS_SYNC"] = True
+    try:
+        r = _post(c, "/admin/actuals/receipt-import/start.json",
+                  {"pid": S["live"], "source_paths": [SRC]})
+        j = r.get_json()
+        assert r.status_code == 200 and j["job_id"], j
+        jid = j["job_id"]
+        j = c.get(f"/admin/actuals/receipt-import/job/{jid}.json").get_json()
+    finally:
+        fpapp._ingest_document_bytes = saved
+        ctx["app"].config["JOBS_SYNC"] = False
+    assert j["status"] == "done", j
+    assert j["progress"]["total"] == 6 and j["progress"]["done"] == 6
+    # "Already Here.pdf" is on file → never downloaded again.
+    assert "Already Here.pdf" not in INGESTED and len(INGESTED) == 5
+    assert set(j["lists"]) == {"strong", "look", "no_charge", "on_file", "unreadable"}
+    assert [x["name"] for x in j["lists"]["unreadable"]] == ["250602_Lyft_11.00.jpg"]
+    assert j["counts"]["no_charge"] == 4               # read, no charge in the ledger to pair with
+    assert j["needs_backup"]["before"] is not None and "red" in j["needs_backup"]["after"]
+    assert MATCH["pid"] == S["live"]                   # the ONE engine ran; nothing confirmed
+    assert c.get(f"/admin/actuals/receipt-import/latest.json?pid={S['live']}").get_json()["job_id"] == jid
+    # A second start with nothing running makes a new job; files already here are not re-read.
+    INGESTED.clear()
+
+
+def test_job_refused_for_non_admin(ctx):
+    c = ctx["client"]
+    _login(c, S["plain"])
+    r = _post(c, "/admin/actuals/receipt-import/start.json", {"pid": S["live"], "source_paths": [SRC]})
+    assert r.status_code == 403

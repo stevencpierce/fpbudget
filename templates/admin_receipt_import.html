@@ -3,27 +3,51 @@
 
 {# ══════════════════════════════════════════════════════════════════════════
    Import receipts from a Dropbox folder into a project (Cliburn 2025 wrap,
-   2026-12-04). Admin → Maintenance. Preview (nothing written) → Import (in
-   batches through the upload pipeline, the page repeats until the folder is
-   done; source files are never moved) → Match (the ONE engine, suggested
-   only — a person confirms in Actuals → Review matches).
-   Routes: routes/receipt_import.py.
+   2026-12-04; a background job since the Receipts handoff the same day).
+   Choose Dropbox folders → read → review → done. The job runs in the
+   background (jobs.py) and the page only polls it: safe to leave. Every
+   file goes through the upload pipeline and the ONE matching engine;
+   nothing in Dropbox is moved or renamed. Five result lists; strong
+   matches are approved with checkboxes (matches/confirm-bulk) or one by
+   one in the review pop-up. Routes: routes/receipt_import.py.
    ══════════════════════════════════════════════════════════════════════ #}
 {% block content %}
 <style>
-  .ri-page { max-width: 900px; margin: 0 auto; padding: 0 0 40px; }
-  .ri-intro { font-size: .86rem; color: var(--text-muted); margin: 0 0 16px; }
+  .ri-page { max-width: 1180px; margin: 0 auto; padding: 0 0 60px; }
+  .ri-intro { font-size: .86rem; color: var(--text-muted); margin: 0 0 16px; max-width: 820px; }
+  .ri-steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; padding: 0; list-style: none; font-size: .8rem; }
+  .ri-steps li { padding: 5px 12px; border-radius: 14px; border: 1px solid var(--border); color: var(--text-muted); }
+  .ri-steps li.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 14%, var(--bg-2)); }
+  .ri-steps li.was { color: var(--green); }
   .ri-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 12px; }
+  .ri-card h2 { font-size: 1rem; margin: 0 0 10px; }
   .ri-form { display: grid; gap: 10px; }
   .ri-form label { display: grid; gap: 4px; font-size: .82rem; color: var(--text-muted); }
-  .ri-form input, .ri-form select { width: 100%; }
-  .ri-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .ri-form select, .ri-form textarea { width: 100%; font: inherit; font-size: .88rem; }
+  .ri-form textarea { min-height: 78px; padding: 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+  .ri-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
   .ri-out { font-size: .84rem; white-space: pre-wrap; }
   .ri-out.err { color: var(--red); }
-  .ri-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 10px 0 4px; }
-  .ri-bar > i { display: block; height: 100%; width: 0; background: var(--green, #22c55e); transition: width .3s; }
-  .ri-log { max-height: 260px; overflow: auto; font-size: .78rem; color: var(--text-muted); margin-top: 8px; }
-  .ri-log .bad { color: var(--red); }
+  .ri-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 10px 0 6px; }
+  .ri-bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .ri-nb { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .ri-nb div { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .ri-nb small { display: block; color: var(--text-muted); font-size: .74rem; }
+  .ri-nb b { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+  .ri-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .ri-tab { height: 32px; padding: 0 12px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg-2); color: var(--text-muted); font: 500 .8rem var(--font); cursor: pointer; }
+  .ri-tab.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--bg-2)); }
+  .ri-tab span { color: var(--text); font-variant-numeric: tabular-nums; margin-left: 4px; }
+  .ri-bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: .82rem; }
+  .ri-tbl { width: 100%; border-collapse: collapse; font-size: .82rem; }
+  .ri-tbl th, .ri-tbl td { text-align: left; padding: 7px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, var(--bg-2)); vertical-align: top; }
+  .ri-tbl th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+  .ri-tbl td.num, .ri-tbl th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ri-tbl tr.pick { cursor: pointer; }
+  .ri-tbl tr.pick:hover { background: var(--bg-hover); }
+  .ri-tbl input[type=checkbox] { width: 18px; height: 18px; }
+  .ri-muted { color: var(--text-muted); }
+  .ri-wrapx { overflow-x: auto; }
 </style>
 <div class="pay-page ri-page">
   <div class="pay-head">
@@ -33,100 +57,223 @@
       <span class="cur">Import receipts from Dropbox</span>
     </div>
   </div>
-  <p class="ri-intro">Brings a folder of receipts into a project through the same pipeline as an upload: OCR, the date and amount typed in the filename, duplicate checks, filing into the project's folder. The source files stay where they are. When the folder is done, matching pairs the receipts with the project's charges as <b>suggestions</b> — nothing is confirmed until someone approves it in Actuals → Review matches.</p>
+  <p class="ri-intro">Brings folders of receipts into a project through the same pipeline as an upload: the scan, the date and amount typed in the file name, duplicate checks, filing into the project's folder. Nothing in the source folders is moved or renamed. Matches are <b>suggestions</b>: nothing links until you approve it here or in Actuals.</p>
+  <ol class="ri-steps" id="ri-steps"><li data-s="choose" class="on">1 · Choose folders</li><li data-s="read">2 · Read</li><li data-s="review">3 · Review</li><li data-s="done">4 · Done</li></ol>
 
-  <div class="ri-card">
+  <div class="ri-card" id="ri-choose">
+    <h2>Choose Dropbox folders</h2>
     <div class="ri-form">
       <label>Project
         <select id="ri-pid">
-          <option value="">— pick —</option>
+          <option value="">Pick a project</option>
           {% for p in projects %}<option value="{{ p.id }}"{% if p.id == pid %} selected{% endif %}>{{ p.name }}{% if p.project_code %} ({{ p.project_code }}){% endif %}</option>{% endfor %}
         </select>
       </label>
-      <label>Dropbox folder (a path inside the operations folder, or one copied from Finder)
-        <input id="ri-src" placeholder="/250519_FPCL_CLIBURN 25/01_ADMIN/PROCESSED DOCUMENTS/RECEIPTS">
+      <label>Dropbox folders, one per line (a path inside the operations folder, or one copied from Finder)
+        <textarea id="ri-src" placeholder="/250519_FPCL_CLIBURN 25/01_ADMIN/PROCESSED DOCUMENTS/RECEIPTS&#10;/250519_FPCL_CLIBURN 25/@_Actual Receipts do not delete"></textarea>
       </label>
     </div>
     <div class="ri-acts">
-      <button type="button" class="pay-btn" id="ri-preview">Preview</button>
-      <button type="button" class="pay-btn primary" id="ri-run" disabled>Import</button>
-      <button type="button" class="pay-btn" id="ri-stop" hidden>Stop after this batch</button>
-      <button type="button" class="pay-btn" id="ri-match" disabled>Match to charges</button>
+      <button type="button" class="pay-btn" id="ri-preview">Check the folders</button>
+      <button type="button" class="pay-btn primary" id="ri-start" disabled>Start the import</button>
+      <span class="ri-muted" id="ri-resume" hidden></span>
     </div>
+    <div class="ri-out" id="ri-msg" style="margin-top:10px"></div>
   </div>
 
-  <div class="ri-card" id="ri-result" hidden>
-    <div class="ri-out" id="ri-msg"></div>
-    <div class="ri-bar" id="ri-bar" hidden><i></i></div>
-    <div class="ri-log" id="ri-log"></div>
+  <div class="ri-card" id="ri-read" hidden>
+    <h2 id="ri-read-h">Reading</h2>
+    <div class="ri-bar"><i id="ri-bar"></i></div>
+    <div class="ri-out" id="ri-read-msg"></div>
+    <p class="ri-muted" style="font-size:.8rem;margin:8px 0 0">This runs in the background. You can leave this page and come back; it carries on.</p>
+    <div class="ri-acts"><button type="button" class="pay-btn" id="ri-cancel">Stop the import</button></div>
+  </div>
+
+  <div class="ri-card" id="ri-nbcard" hidden>
+    <h2>Needs backup</h2>
+    <div class="ri-nb" id="ri-nb"></div>
+  </div>
+
+  <div class="ri-card" id="ri-review" hidden>
+    <h2>Review</h2>
+    <div class="ri-tabs" id="ri-tabs" role="tablist"></div>
+    <div class="ri-bulk" id="ri-bulk" hidden>
+      <button type="button" class="pay-btn" id="ri-all">Select all</button>
+      <button type="button" class="pay-btn" id="ri-none">Deselect all</button>
+      <span class="ri-muted" id="ri-count" aria-live="polite"></span>
+      <button type="button" class="pay-btn primary" id="ri-approve" disabled>Approve selected</button>
+      <button type="button" class="pay-btn" id="ri-onebyone">Review one by one</button>
+    </div>
+    <div class="ri-wrapx"><table class="ri-tbl" id="ri-tbl"></table></div>
+    <div class="ri-acts"><a class="pay-btn" id="ri-open-actuals" href="#">Open Actuals → Receipts</a></div>
   </div>
 </div>
+<script src="{{ url_for('static', filename='receipt-review.js') }}?v={{ APP_COMMIT }}"></script>
 <script>
 (function () {
   const $ = id => document.getElementById(id);
-  const card = $('ri-result'), msg = $('ri-msg'), logEl = $('ri-log'), bar = $('ri-bar');
-  let total = 0, imported = 0, stop = false;
-  const tally = {};
+  const esc = FP.esc, money = FP.money;
+  const B = '/admin/actuals/receipt-import/';
+  let jobId = null, job = null, tab = 'strong', sel = new Set(), last = null, timer = null;
 
-  function show(text, err) { card.hidden = false; msg.textContent = text; msg.className = 'ri-out' + (err ? ' err' : ''); }
-  function body(extra) { return Object.assign({ pid: $('ri-pid').value, source_path: $('ri-src').value }, extra || {}); }
-  async function post(url, b) {
-    const r = await fetch(url, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  async function call(url, body) {
+    const r = await fetch(url, body === undefined ? { credentials: 'same-origin' }
+      : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let j = {};
     try { j = await r.json(); } catch (e) { j = { error: 'HTTP ' + r.status }; }
     if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
     return j;
   }
-  ['ri-pid', 'ri-src'].forEach(id => $(id).addEventListener('input', () => { $('ri-run').disabled = true; }));
+  const paths = () => $('ri-src').value.split('\n').map(s => s.trim()).filter(Boolean);
+  function step(s) {
+    const order = ['choose', 'read', 'review', 'done'], i = order.indexOf(s);
+    document.querySelectorAll('#ri-steps li').forEach(li => {
+      const k = order.indexOf(li.dataset.s);
+      li.className = k === i ? 'on' : (k < i ? 'was' : '');
+    });
+  }
+  function say(text, err) { const m = $('ri-msg'); m.textContent = text; m.className = 'ri-out' + (err ? ' err' : ''); }
 
   $('ri-preview').addEventListener('click', async () => {
-    show('Listing the folder…'); logEl.textContent = ''; bar.hidden = true;
+    const pid = $('ri-pid').value, ps = paths();
+    if (!pid || !ps.length) { say('Pick a project and give at least one folder.', true); return; }
+    say('Checking the folders'); $('ri-start').disabled = true;
+    const lines = []; let todo = 0;
     try {
-      const j = await post('/admin/actuals/receipt-import/preview.json', body());
-      total = j.to_import; imported = 0;
-      const sk = Object.entries(j.skipped || {}).map(([k, v]) => `${v} ${k}`).join(', ');
-      show(`${j.source_path}\n${j.files} receipt file(s) · ${j.already_here} already in ${j.project} · ${j.to_import} to import`
-           + (sk ? `\nSkipped: ${sk}` : '') + (j.sample.length ? `\nFirst: ${j.sample.join(', ')}` : ''));
-      $('ri-run').disabled = !j.to_import;
-      $('ri-match').disabled = false;
-    } catch (e) { show(e.message, true); }
-  });
-
-  $('ri-run').addEventListener('click', async () => {
-    if (!confirm(`Import ${total} file(s) into ${$('ri-pid').selectedOptions[0].text}? Each one is OCR'd and filed like an upload.`)) return;
-    stop = false; $('ri-run').disabled = true; $('ri-preview').disabled = true; $('ri-stop').hidden = false;
-    bar.hidden = false;
-    let after = '';
-    try {
-      for (;;) {
-        const j = await post('/admin/actuals/receipt-import/run.json', body({ after }));
-        after = j.after;
-        j.done.forEach(r => {
-          imported++;
-          tally[r.status] = (tally[r.status] || 0) + 1;
-          const line = document.createElement('div');
-          line.textContent = `${r.status} · ${r.name}` + (r.error ? ` — ${r.error}` : '');
-          if (r.status === 'error') line.className = 'bad';
-          logEl.prepend(line);
-        });
-        bar.firstElementChild.style.width = (total ? Math.min(100, 100 * imported / total) : 100) + '%';
-        show(`Imported ${imported} of ${total} · ` + Object.entries(tally).map(([k, v]) => `${v} ${k}`).join(' · ')
-             + (j.finished ? '\nFolder done. Run "Match to charges" next.' : ''));
-        if (j.finished || stop) break;
+      for (const src of ps) {
+        const j = await call(B + 'preview.json', { pid, source_path: src });
+        todo += j.to_import;
+        const sk = Object.entries(j.skipped || {}).map(([k, v]) => `${v} ${k}`).join(', ');
+        lines.push(`${j.source_path}\n  ${j.files} receipt file(s) · ${j.already_here} already in ${j.project} · ${j.to_import} to read` + (sk ? `\n  Skipped: ${sk}` : ''));
       }
-    } catch (e) { show(`Stopped: ${e.message}. Run again to continue — files already imported are skipped.`, true); }
-    $('ri-stop').hidden = true; $('ri-preview').disabled = false; $('ri-match').disabled = false;
+      say(lines.join('\n') + `\n\n${todo} file(s) to read in all. Nothing has been written yet.`);
+      $('ri-start').disabled = false;
+    } catch (e) { say(e.message, true); }
   });
-  $('ri-stop').addEventListener('click', () => { stop = true; $('ri-stop').hidden = true; });
+  ['ri-pid', 'ri-src'].forEach(id => $(id).addEventListener('input', () => { $('ri-start').disabled = true; }));
+  $('ri-pid').addEventListener('change', offerResume);
 
-  $('ri-match').addEventListener('click', async () => {
-    show('Matching receipts to charges…');
+  async function offerResume() {
+    const pid = $('ri-pid').value, el = $('ri-resume');
+    el.hidden = true;
+    if (!pid) return;
     try {
-      const j = await post('/admin/actuals/receipt-import/match.json', body());
-      show(`${j.suggestions} suggested match(es) in ${j.project} (looked back ${j.lookback_days} days over ${j.qbo_unmatched} charges and ${j.doc_open} receipts).\n${j.note}`);
-    } catch (e) { show(e.message, true); }
+      const j = await call(B + 'latest.json?pid=' + pid);
+      if (j.job_id) { el.hidden = false; el.innerHTML = `The last import for this project is ${esc(j.status)}. <a href="#" id="ri-resume-a">Open it</a>`; $('ri-resume-a').onclick = e => { e.preventDefault(); watch(j.job_id); }; }
+    } catch (e) { /* no earlier job */ }
+  }
+
+  $('ri-start').addEventListener('click', async () => {
+    const name = $('ri-pid').selectedOptions[0].text;
+    if (!confirm(`Read these folders into ${name}? Each file is scanned and filed like an upload. Nothing in Dropbox is moved.`)) return;
+    try { const j = await call(B + 'start.json', { pid: $('ri-pid').value, source_paths: paths() }); watch(j.job_id); }
+    catch (e) { say(e.message, true); }
   });
+  $('ri-cancel').addEventListener('click', async () => {
+    if (!jobId || !confirm('Stop the import? Files already read stay in the project.')) return;
+    try { await call(B + 'job/' + jobId + '/cancel', {}); } catch (e) { /* the poll shows it */ }
+    poll();
+  });
+
+  function watch(id) {
+    jobId = id; clearTimeout(timer);
+    try { history.replaceState(null, '', location.pathname + '?project=' + ($('ri-pid').value || '') + '&job=' + id); } catch (e) { /* fine */ }
+    poll();
+  }
+  async function poll() {
+    clearTimeout(timer);
+    if (!jobId) return;
+    let j;
+    try { j = await call(B + 'job/' + jobId + '.json?brief=1'); }
+    catch (e) { $('ri-read').hidden = false; $('ri-read-msg').textContent = e.message; timer = setTimeout(poll, 6000); return; }
+    const pr = j.progress || {};
+    const running = j.status === 'queued' || j.status === 'running';
+    $('ri-read').hidden = false;
+    $('ri-cancel').hidden = !running;
+    const pctDone = pr.total ? Math.round(100 * (pr.done || 0) / pr.total) : (running ? 3 : 100);
+    $('ri-bar').style.width = pctDone + '%';
+    $('ri-read-h').textContent = running ? ({ listing: 'Listing the folders', reading: 'Reading the files', matching: 'Matching receipts to charges' }[pr.phase] || 'Starting')
+      : ({ done: 'Read', failed: 'The import stopped with an error', cancelled: 'The import was stopped' }[j.status] || j.status);
+    $('ri-read-msg').textContent = (pr.total != null ? `${pr.done || 0} of ${pr.total} file(s)` : '') + (pr.last && running ? ` · ${pr.last}` : '') + (j.error ? `\n${j.error}` : '');
+    if (running) { step('read'); timer = setTimeout(poll, 2500); return; }
+    await loadResults();
+  }
+
+  async function loadResults() {
+    try { job = await call(B + 'job/' + jobId + '.json'); } catch (e) { $('ri-read-msg').textContent = e.message; return; }
+    if (!$('ri-pid').value) $('ri-pid').value = job.pid;
+    const nb = job.needs_backup || {}, b = nb.before || {}, a = nb.after || {};
+    $('ri-nbcard').hidden = false;
+    $('ri-nb').innerHTML = `<div><small>Before this import</small><b>${b.red != null ? b.red : '—'}</b></div>
+      <div><small>Now</small><b>${a.red != null ? a.red : '—'}</b></div>
+      <div><small>Refunds with no backup (do not block wrap)</small><b>${a.yellow != null ? a.yellow : '—'}</b></div>
+      <div><small>Linked from this import</small><b>${job.linked || 0}</b></div>`;
+    $('ri-review').hidden = false;
+    $('ri-open-actuals').href = `/projects/${job.pid}/actuals?view=receipts`;
+    const left = (job.counts.strong || 0) + (job.counts.look || 0);
+    step(left ? 'review' : 'done');
+    sel.forEach(id => { if (!(job.lists.strong || []).some(r => r.doc_id === id)) sel.delete(id); });
+    paint();
+  }
+
+  const approvable = r => r.best && r.best.id && !r.conflict;
+  function paint() {
+    const labels = job.labels, lists = job.lists;
+    $('ri-tabs').innerHTML = Object.keys(labels).map(k => `<button type="button" class="ri-tab${tab === k ? ' on' : ''}" data-tab="${k}" role="tab" aria-selected="${tab === k}">${esc(labels[k])}<span>${(lists[k] || []).length}</span></button>`).join('');
+    const rows = lists[tab] || [];
+    const strong = tab === 'strong';
+    $('ri-bulk').hidden = !(strong && rows.length);
+    const can = rows.filter(approvable);
+    $('ri-count').textContent = `${sel.size} of ${can.length} selected`;
+    $('ri-approve').disabled = !sel.size; $('ri-approve').textContent = sel.size ? `Approve ${sel.size} selected` : 'Approve selected';
+    if (!rows.length) { $('ri-tbl').innerHTML = `<tr><td class="ri-muted">Nothing in this list.</td></tr>`; return; }
+    const matchy = tab === 'strong' || tab === 'look';
+    $('ri-tbl').innerHTML = `<thead><tr>${strong ? '<th></th>' : ''}<th>Receipt</th><th class="num">Amount</th><th>Date</th>${matchy ? '<th>Charge</th><th class="num">Confidence</th>' : ''}<th>Note</th></tr></thead><tbody>`
+      + rows.map((r, i) => `<tr class="${r.doc_id ? 'pick' : ''}" data-doc="${r.doc_id || ''}" data-i="${i}">
+        ${strong ? `<td>${approvable(r) ? `<input type="checkbox" data-doc="${r.doc_id}" ${sel.has(r.doc_id) ? 'checked' : ''} aria-label="Select ${esc(r.vendor || r.name)}">` : ''}</td>` : ''}
+        <td><b>${esc(r.vendor || '—')}</b><br><span class="ri-muted">${esc(r.name || '')}</span></td>
+        <td class="num">${r.amount != null ? money(r.amount) : '—'}</td><td>${esc(r.date || '—')}</td>
+        ${matchy ? `<td>${r.best ? `${esc(r.best.vendor)} · ${money(r.best.amount)}<br><span class="ri-muted">${esc(r.best.date || '')}${r.best.funding ? ' · ' + esc(r.best.funding) : ''}${r.best.line ? ' · ' + esc(r.best.line) : ''}</span>` : '<span class="ri-muted">—</span>'}</td>
+          <td class="num">${r.best && r.best.confidence != null ? Math.round(r.best.confidence * 100) + '%' : ''}</td>` : ''}
+        <td class="ri-muted">${esc(r.note || '')}</td></tr>`).join('') + '</tbody>';
+  }
+  $('ri-tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; last = null; paint(); } });
+  $('ri-tbl').addEventListener('click', e => {
+    const cb = e.target.closest('input[type=checkbox]');
+    const rows = job.lists[tab] || [];
+    if (cb) {
+      const id = +cb.dataset.doc, idx = rows.findIndex(r => r.doc_id === id);
+      if (e.shiftKey && last != null) {
+        const [a, z] = [Math.min(last, idx), Math.max(last, idx)];
+        for (let i = a; i <= z; i++) if (approvable(rows[i])) { if (cb.checked) sel.add(rows[i].doc_id); else sel.delete(rows[i].doc_id); }
+      } else if (cb.checked) sel.add(id); else sel.delete(id);
+      last = idx; paint(); return;
+    }
+    const tr = e.target.closest('tr.pick'); if (!tr || !tr.dataset.doc) return;
+    review(+tr.dataset.doc, rows);
+  });
+  $('ri-all').addEventListener('click', () => { (job.lists.strong || []).filter(approvable).forEach(r => sel.add(r.doc_id)); paint(); });
+  $('ri-none').addEventListener('click', () => { sel.clear(); paint(); });
+  $('ri-onebyone').addEventListener('click', () => { const rows = job.lists.strong || []; if (rows.length) review(rows[0].doc_id, rows); });
+  $('ri-approve').addEventListener('click', async () => {
+    const by = new Map((job.lists.strong || []).map(r => [r.doc_id, r]));
+    const tids = Array.from(sel).map(id => by.get(id)).filter(r => r && approvable(r)).map(r => r.best.id);
+    if (!tids.length || !confirm(`Link ${tids.length} receipt(s) to their charges? Each can be undone from the charge.`)) return;
+    $('ri-approve').disabled = true;
+    try {
+      const r = await call(`/projects/${job.pid}/actuals/matches/confirm-bulk`, { tids });
+      sel.clear();
+      alert(`${r.confirmed || 0} approved` + (r.held ? ` · ${r.held} held for "Which is right?"` : '') + (r.failed ? ` · ${r.failed} failed` : ''));
+      await loadResults();
+    } catch (e) { alert(e.message); $('ri-approve').disabled = false; }
+  });
+  function review(docId, rows) {
+    const queue = rows.filter(r => r.doc_id).map(r => ({ doc: r.doc_id }));
+    FPReview.open({ pid: job.pid, budgetId: job.budget_id, queue, index: Math.max(0, queue.findIndex(q => q.doc === docId)), onChange: loadResults });
+  }
+
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('job')) watch(+qs.get('job')); else offerResume();
 })();
 </script>
 {% endblock %}
