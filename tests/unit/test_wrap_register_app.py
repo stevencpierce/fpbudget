@@ -203,44 +203,6 @@ def test_binder_job(ctx):
     assert pages >= 4                                   # index page(s) + 3 backups
 
 
-def test_rename_backups_and_undo(ctx):
-    from types import SimpleNamespace as NS
-    moves = []
-
-    class Dbx:
-        def files_move_v2(self, src, dest, autorename=False):
-            moves.append((src, dest))
-            return NS(metadata=NS(path_display=dest))
-    c = ctx["client"]
-    with ctx["app"].app_context():
-        d = DocUpload.query.filter_by(original_filename="250601_Uber_23.10.png").first()
-        d.filed_dropbox_path, d.filed_filename = "/Show/RECEIPTS/250601_Uber_23.10.png", "250601_Uber_23.10.png"
-        db.session.commit()
-        did = d.id
-    saved = fpapp._dbx_client
-    fpapp._dbx_client = lambda: Dbx()
-    ctx["app"].config["JOBS_SYNC"] = True
-    base = f"/projects/{S['pid']}/receipt-register/rename"
-    try:
-        j = c.get(base + ".json").get_json()
-        assert j["waiting"] == 1 and "-" not in j["sample"][0]["new"]      # unfiled backups are left out
-        new = j["sample"][0]["new"]
-        j = c.post(base, json={}, headers={"X-CSRFToken": "t"}).get_json()
-        assert j["job"]["status"] == "done" and j["job"]["renamed"] == 1, j
-        assert moves == [("/Show/RECEIPTS/250601_Uber_23.10.png", "/Show/RECEIPTS/" + new)]
-        with ctx["app"].app_context():
-            d = db.session.get(DocUpload, did)
-            assert d.filed_filename == new and d.filed_dropbox_path.endswith("/" + new)
-        assert c.get(base + ".json").get_json()["waiting"] == 0
-        j = c.post(base, json={"undo": j["job"]["id"]}, headers={"X-CSRFToken": "t"}).get_json()
-        assert j["job"]["status"] == "done" and j["job"]["undo_of"]
-        with ctx["app"].app_context():
-            assert db.session.get(DocUpload, did).filed_filename == "250601_Uber_23.10.png"
-    finally:
-        fpapp._dbx_client = saved
-        ctx["app"].config["JOBS_SYNC"] = False
-
-
 def test_manual_expense_is_numbered_at_creation(ctx):
     with ctx["app"].app_context():
         t = _txn(S["pid"], "Cash tip", 20, 9, source="manual_entry", activated_at=datetime.utcnow())
@@ -281,6 +243,27 @@ def test_scanner_boxes_are_kept_aside():
     assert abs(b["amount"]["w"] - 0.2) < 1e-6
 
 
+class _Dbx:
+    """Dropbox stand-in: moves, metadata lookups and uploads."""
+    def __init__(self):
+        self.moves, self.uploads, self.gone = [], [], set()
+
+    def files_move_v2(self, src, dest, autorename=False):
+        from types import SimpleNamespace as NS
+        self.moves.append((src, dest))
+        return NS(metadata=NS(path_display=dest))
+
+    def files_get_metadata(self, path):
+        if path in self.gone:
+            raise RuntimeError("path/not_found/")
+        return object()
+
+    def files_upload(self, data, path, autorename=False):
+        from types import SimpleNamespace as NS
+        self.uploads.append(path)
+        return NS(path_display=path)
+
+
 def test_wrap_blocked_until_backup_or_reason(ctx):
     c = ctx["client"]
     r = c.post(f"/projects/{S['pid']}/wrap", data={"csrf_token": "t"}, headers={"X-CSRFToken": "t"})
@@ -292,7 +275,62 @@ def test_wrap_blocked_until_backup_or_reason(ctx):
         db.session.get(Transaction, S["c"]).no_charge_reason = "Vendor closed; no copy available"
         db.session.commit()
         assert rc.needs_backup_counts(S["pid"]) == {"red": 0, "yellow": 1}    # the refund stays yellow
-    r = c.post(f"/projects/{S['pid']}/wrap", data={"csrf_token": "t"}, headers={"X-CSRFToken": "t"})
-    assert r.status_code in (302, 303) and "wrap-review" not in r.headers["Location"]
+
+
+def test_wrap_renames_checks_and_logs_every_backup(ctx):
+    """Wrap is ONE step: rename every backup, check each is named and in
+    place, write the file log; a file that cannot be confirmed stops it."""
+    c = ctx["client"]
+    dbx = _Dbx()
     with ctx["app"].app_context():
-        assert db.session.get(ProjectSheet, S["pid"]).status == "wrapped"
+        d = DocUpload.query.filter_by(original_filename="250601_Uber_23.10.png").first()
+        d.filed_dropbox_path, d.filed_filename = "/Show/RECEIPTS/250601_Uber_23.10.png", "250601_Uber_23.10.png"
+        t = DocUpload.query.filter_by(original_filename="Uber tip.png").first()
+        t.filed_dropbox_path, t.filed_filename = "/Show/RECEIPTS/Uber tip.png", "Uber tip.png"
+        db.session.commit()                       # "Hotel Gone.pdf" stays unfiled
+        did, tid = d.id, t.id
+    saved = fpapp._dbx_client
+    fpapp._dbx_client = lambda: dbx
+    base = f"/projects/{S['pid']}"
+    try:
+        # renaming alone is refused: it happens with wrap
+        assert c.post(base + "/receipt-register/rename", json={}, headers={"X-CSRFToken": "t"}).status_code == 409
+        r = c.post(base + "/wrap", data={"csrf_token": "t"}, headers={"X-CSRFToken": "t"})
+        assert r.status_code in (302, 303) and "wrap-review" in r.headers["Location"]
+        with ctx["app"].app_context():
+            assert db.session.get(ProjectSheet, S["pid"]).status == "active"      # stopped: one file unfiled
+            d = db.session.get(DocUpload, did)
+            assert "-" not in d.filed_filename and d.filed_filename.endswith("A_250601_Uber_23.10.png")
+            assert db.session.get(DocUpload, tid).filed_filename.endswith("B_250601_Uber_23.10.png")
+            st = rr.wrap_status(S["pid"])
+            assert st["stopped"] and st["checked"] == 3 and st["renamed"] == 2 and st["problems"] == 1
+            assert st["bad"][0]["status"] == "Not filed in Dropbox"
+        assert len(dbx.moves) == 2
+        page = c.get(base + "/wrap-review")
+        assert b"Wrap anyway" in page.data and b"Not filed in Dropbox" in page.data
+        r = c.get(base + "/wrap/file-log.xlsx")
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(r.data))
+        files = list(wb["Files"].values)
+        assert len(files) == 4 and files[1][7] == "Yes" and files[1][8] == "OK"
+        assert files[1][4] == "250601_Uber_23.10.png"                        # the name before wrap is kept
+        # a person wraps anyway; nothing is renamed twice
+        r = c.post(base + "/wrap", data={"csrf_token": "t", "force": "1"}, headers={"X-CSRFToken": "t"})
+        assert r.status_code in (302, 303) and "wrap-review" not in r.headers["Location"]
+        assert len(dbx.moves) == 2
+        with ctx["app"].app_context():
+            assert db.session.get(ProjectSheet, S["pid"]).status == "wrapped"
+            from models import ActivityLog
+            notes = [a.note for a in ActivityLog.query.filter_by(project_id=S["pid"]).all() if a.note]
+            assert any(n.startswith("Wrap stopped") for n in notes)
+            assert any("wrapped anyway" in n for n in notes) and any(n.startswith("Backup files renamed") for n in notes)
+            # the old names can be put back
+            rj = rr.last_rename(S["pid"])
+        ctx["app"].config["JOBS_SYNC"] = True
+        j = c.post(base + "/receipt-register/rename", json={"undo": rj.id}, headers={"X-CSRFToken": "t"}).get_json()
+        assert j["job"]["status"] == "done" and j["job"]["undo_of"]
+        with ctx["app"].app_context():
+            assert db.session.get(DocUpload, did).filed_filename == "250601_Uber_23.10.png"
+    finally:
+        fpapp._dbx_client = saved
+        ctx["app"].config["JOBS_SYNC"] = False

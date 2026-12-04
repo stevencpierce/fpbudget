@@ -286,9 +286,19 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   `CL313_0147A`, a code is `file_safe_code` → `CL313`
   (`award_folder_name` → `CL313_CLIBURN 26`). The wrap file name is
   `receipt_register.wrap_name`: `CL313_0147A_250601_Uber_23.10.pdf`.
-  Backups are renamed only when the owner clicks "Rename backups" on the
-  register (`backup_rename` job: Dropbox move in place + the row, logged;
-  `{undo: <job id>}` puts the old names back) — never automatically.
+  Backups are renamed BY WRAP, never alone (Steven: "that should happen
+  with wrap … all files verified as named and organized, with logs").
+- Wrap is ONE job (`routes.receipt_register._run_wrap`, started by
+  `project_wrap` after the Needs-backup gate; inline for 25 backups or
+  fewer, background otherwise — the wrap review page refreshes itself):
+  rename every backup (`_run_rename`, its own `backup_rename` job row so
+  `{undo: <job id>}` puts the old names back) → check each backup is filed,
+  carries its wrap name and exists in Dropbox (`_check_file`) → write the
+  wrap file log (`wrap_log_sheets`: filed in WRAP BOOK, kept on the job,
+  `/projects/<pid>/wrap/file-log.xlsx`) → `app._wrap_finish` (Wrap Book,
+  folder move, status). A file that cannot be confirmed STOPS the wrap and
+  is listed on the wrap review; "Wrap anyway" (`force=1`) is a person's
+  click. Every step writes an activity row.
 - Numbering at creation (2026-12-04): a hand-typed or cash expense
   (`source='manual_entry'`, an activated `doc_upload`) is numbered when it
   is made; a QuickBooks charge when it is coded (`_ELIGIBLE_SQL`).

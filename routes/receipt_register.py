@@ -25,15 +25,24 @@ are never reused or renumbered.
                                                    job); {undo: <job id>}
                                                    puts the old names back
 
+  GET  /projects/<pid>/wrap/file-log.xlsx          the last wrap's file log
+
 The wrap file name (wrap_name: CL313_0147A_250601_Uber_23.10.pdf — no
 dashes, no special characters) is shown on the register. The files are
-renamed only when a person clicks "Rename backups" at wrap: Dropbox move
-in place + the document row, logged, and undoable as a whole.
+renamed BY WRAP (Steven, 2026-12-04: "that should happen with wrap … all
+files verified as named and organized, with logs"): POST /projects/<pid>/
+wrap starts _run_wrap — rename every backup (Dropbox move in place + the
+document row; the old names can be put back), check each file is where
+its row says and carries its wrap name, write the wrap file log (filed in
+WRAP BOOK and kept on the job), and only then app._wrap_finish. A file
+that could not be renamed or found stops the wrap; "Wrap anyway" is a
+person's click.
 
 Module pattern: routes/__init__.py (plain @app.route on the same app,
 imported at the bottom of app.py).
 """
 import io
+import json
 import logging
 import os
 import re
@@ -498,7 +507,9 @@ def _move_doc(d, new_name):
 
 
 @jobs.handler(RENAME_KIND)
-def _run_rename(job):
+def _run_rename(job, keepalive=None):
+    """`keepalive` = the id of a wrap job this rename runs inside: its
+    heartbeat is kept fresh so no other worker takes the wrap for dead."""
     prm = jobs.params(job)
     pid = int(prm['pid'])
     p = db.session.get(ProjectSheet, pid)
@@ -537,6 +548,9 @@ def _run_rename(job):
         job = db.session.get(BackgroundJob, job.id)
         prog.update(done=len(done) + len(failed), last=x.get("label") or x["new"])
         jobs.beat(job, progress=prog, result=res)
+        if keepalive:
+            jobs.beat(db.session.get(BackgroundJob, keepalive),
+                      progress={'phase': 'renaming', 'done': prog['done'], 'total': prog['total']})
     prog.update(phase='done')
     jobs.beat(job, progress=prog, result=res)
     try:
@@ -553,8 +567,18 @@ def _run_rename(job):
         db.session.rollback()
 
 
+def last_rename(pid):
+    """The newest rename that is running or changed a file name (a wrap
+    that found nothing to rename leaves an empty one behind)."""
+    for j in (BackgroundJob.query.filter_by(kind=RENAME_KIND, project_id=pid)
+              .order_by(BackgroundJob.id.desc()).limit(12).all()):
+        if j.status in ('queued', 'running') or (jobs.result(j).get('renamed') or []):
+            return j
+    return None
+
+
 def _rename_json(pid, with_plan=True):
-    job = jobs.latest(RENAME_KIND, pid)
+    job = last_rename(pid)
     out = {"job": None, "waiting": None, "sample": []}
     if job is not None:
         jobs.ensure_running(job)
@@ -587,6 +611,9 @@ def receipt_register_rename_start(pid):
         jobs.ensure_running(running)
         return jsonify(_rename_json(pid, with_plan=False))
     prm = {'pid': pid}
+    if not body.get('undo'):
+        # Renaming happens with wrap (POST /projects/<pid>/wrap), never alone.
+        return jsonify({"error": "Backup files are renamed when the project wraps."}), 409
     if body.get('undo'):
         src = BackgroundJob.query.filter_by(id=int(body['undo']), kind=RENAME_KIND, project_id=pid).first_or_404()
         if jobs.params(src).get('undo_job') or not (jobs.result(src).get('renamed') or []):
@@ -594,3 +621,240 @@ def receipt_register_rename_start(pid):
         prm['undo_job'] = src.id
     jobs.start(RENAME_KIND, pid, prm, user_id=current_user.id)
     return jsonify(_rename_json(pid, with_plan=False))
+
+
+# ── wrap: rename, verify, log, then wrap (ONE job) ───────────────────────
+
+WRAP_KIND = 'project_wrap'
+WRAP_INLINE_MAX = 25          # this many backups or fewer: the request does it
+FILE_OK = 'OK'
+
+
+def _backup_files(rows):
+    """One entry per backup document, in number order."""
+    out, seen = [], set()
+    for r in rows:
+        for b in r["backups"]:
+            if b["doc_id"] in seen:
+                continue
+            seen.add(b["doc_id"])
+            out.append({"doc_id": b["doc_id"], "label": b["label"], "want": b["wrap_name"],
+                        "vendor": r["vendor"], "date": r["date"], "amount": r["amount"]})
+    return out
+
+
+def _check_file(p, d, want, dbx):
+    """(status, note) for one backup: named and where its row says."""
+    if d is None:
+        return 'Document row is gone', ''
+    if not d.filed_dropbox_path:
+        return 'Not filed in Dropbox', ''
+    name = os.path.basename(d.filed_dropbox_path)
+    if want and name != want:
+        return 'Not renamed', ''
+    note = ''
+    try:
+        root = (core._project_root_for(p) or '').lower().rstrip('/')
+        if root and not d.filed_dropbox_path.lower().startswith(root + '/'):
+            note = 'Outside the project folder'
+    except Exception:
+        pass
+    if dbx is None:
+        return 'Could not check Dropbox', note
+    try:
+        dbx.files_get_metadata(d.filed_dropbox_path)
+    except Exception as ex:
+        try:
+            gone = core._dbx_is_path_error(ex)
+        except Exception:
+            gone = False
+        return ('Missing from Dropbox' if gone else 'Could not check Dropbox'), note
+    return FILE_OK, note
+
+
+def wrap_log_sheets(p, res):
+    files = res.get('files') or []
+    log_rows = [["Backup number", "Date", "Vendor", "Amount", "Name before wrap", "File name", "Dropbox path",
+                 "Renamed at wrap", "Status", "Note"]]
+    for f in files:
+        log_rows.append([f.get("label") or '', f.get("date") or '', f.get("vendor") or '', f.get("amount"),
+                         f.get("old") or '', f.get("name") or '', f.get("path") or '',
+                         'Yes' if f.get("renamed") else '', f.get("status") or '', f.get("note") or ''])
+    bad = [f for f in files if f.get("status") != FILE_OK]
+    summary = [["Wrap file log", p.name], ["Project code", p.project_code or ''],
+               ["Checked", datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')],
+               ["Backup files", len(files)], ["Renamed at wrap", sum(1 for f in files if f.get("renamed"))],
+               ["Named and in place", len(files) - len(bad)], ["Need attention", len(bad)]]
+    return {"Summary": summary, "Files": log_rows}
+
+
+@jobs.handler(WRAP_KIND)
+def _run_wrap(job):
+    from flask_login import login_user
+    from models import User
+    import ledger_export as lx
+    prm = jobs.params(job)
+    pid = int(prm['pid'])
+    p = db.session.get(ProjectSheet, pid)
+    res = jobs.result(job)
+    prog = jobs.progress(job) or {}
+    if p.status == 'wrapped':             # resumed after the wrap itself landed
+        res['wrapped'] = True
+        jobs.beat(job, progress={**prog, 'phase': 'done'}, result=res)
+        return
+
+    # 1. rename (its own job row, so the old names can be put back)
+    rj = db.session.get(BackgroundJob, res['rename_job']) if res.get('rename_job') else None
+    if rj is None:
+        rj = BackgroundJob(kind=RENAME_KIND, project_id=pid, status='running',
+                           params_json=json.dumps({'pid': pid}), progress_json='{}', result_json='{}',
+                           created_by=job.created_by, created_at=datetime.utcnow(), heartbeat_at=datetime.utcnow())
+        db.session.add(rj)
+        db.session.commit()
+        res['rename_job'] = rj.id
+    prog.update(phase='renaming')
+    jobs.beat(job, progress=prog, result=res)
+    if rj.status != 'done':
+        _run_rename(rj, keepalive=job.id)
+        job = db.session.get(BackgroundJob, job.id)
+        rj = db.session.get(BackgroundJob, res['rename_job'])
+        rj.status, rj.finished_at = 'done', datetime.utcnow()
+        db.session.commit()
+    rres = jobs.result(rj)
+    renamed = {x["doc_id"]: x for x in rres.get('renamed') or []}
+    failed = {x["doc_id"]: x for x in rres.get('failed') or []}
+
+    # 2. verify every backup: named, and where its row says
+    todo = _backup_files(register_rows(pid))
+    db.session.commit()
+    job = db.session.get(BackgroundJob, job.id)
+    files = res.setdefault('files', [])
+    have = {f["doc_id"] for f in files}
+    prog.update(phase='checking', total=len(todo), done=len(files))
+    jobs.beat(job, progress=prog, result=res)
+    try:
+        dbx = core._dbx_client()
+    except Exception:
+        dbx = None
+    for x in todo:
+        if x["doc_id"] in have:
+            continue
+        d = db.session.get(DocUpload, x["doc_id"])
+        status, note = _check_file(p, d, x["want"], dbx)
+        if x["doc_id"] in failed and status != FILE_OK:
+            note = (note + ' ' if note else '') + (failed[x["doc_id"]].get("error") or '')
+        files.append({**x, "old": (renamed.get(x["doc_id"]) or {}).get("old"),
+                      "renamed": x["doc_id"] in renamed,
+                      "name": os.path.basename(d.filed_dropbox_path) if d is not None and d.filed_dropbox_path
+                      else (d.filed_filename or d.original_filename if d is not None else None),
+                      "path": d.filed_dropbox_path if d is not None else None,
+                      "status": status, "note": note})
+        job = db.session.get(BackgroundJob, job.id)
+        prog.update(done=len(files), last=x["label"])
+        jobs.beat(job, progress=prog, result=res)
+
+    # 3. the log, filed with the Wrap Book before the folder moves
+    bad = [f for f in files if f["status"] != FILE_OK]
+    res.update(problems=len(bad), checked=len(files), renamed=len(renamed))
+    try:
+        if p.dropbox_folder and dbx is not None and not res.get('log_path'):
+            name = f"{_stem(p)}_wrap_file_log_{datetime.utcnow().strftime('%Y%m%d')}.xlsx"
+            md = dbx.files_upload(lx.ledger_xlsx(wrap_log_sheets(p, res)),
+                                  f"{core._project_root_for(p)}/01_ADMIN/WRAP BOOK/{name}", autorename=True)
+            res['log_path'] = getattr(md, 'path_display', None) or name
+    except Exception as ex:
+        log.warning("[wrap] file log not filed: %s", ex)
+    prog.update(phase='wrapping')
+    jobs.beat(job, progress=prog, result=res)
+
+    with app.test_request_context(base_url=prm.get('host_url') or None):
+        user = db.session.get(User, job.created_by) if job.created_by else None
+        if user is not None:
+            try:
+                login_user(user)
+            except Exception:
+                pass
+        if bad and not prm.get('force'):
+            res['stopped'] = True
+            try:
+                _log_activity(action='update', entity_type='project', entity_id=pid, entity_label=p.name,
+                              project_id=pid, after={'job_id': job.id, 'checked': len(files),
+                                                     'renamed': len(renamed), 'problems': len(bad)},
+                              note=f'Wrap stopped: {len(bad)} of {len(files)} backup file(s) need attention '
+                                   f'({len(renamed)} renamed)')
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+        else:
+            try:
+                _log_activity(action='update', entity_type='project', entity_id=pid, entity_label=p.name,
+                              project_id=pid, after={'job_id': job.id, 'checked': len(files),
+                                                     'renamed': len(renamed), 'problems': len(bad),
+                                                     'forced': bool(bad), 'log': res.get('log_path')},
+                              note=f'Wrap file check: {len(files)} backup file(s) checked, {len(renamed)} renamed, '
+                                   f'{len(bad)} need attention' + (' (wrapped anyway)' if bad else ''))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+            p = db.session.get(ProjectSheet, pid)
+            res['flash'] = core._wrap_finish(p, prm.get('host_url'))
+            res['wrapped'] = True
+            if len(files):
+                res['flash'] += (f" {len(files)} backup file(s) checked, {len(renamed)} renamed"
+                                 + (f", {len(bad)} need attention" if bad else "") + ".")
+    job = db.session.get(BackgroundJob, job.id)
+    prog.update(phase='done')
+    jobs.beat(job, progress=prog, result=res)
+
+
+def start_wrap(p, force=False, host_url=None, user_id=None):
+    """Start (or return the running) wrap job. A small project is done
+    inside the request; a large one runs in the background."""
+    running = jobs.active(WRAP_KIND, p.id)
+    if running is not None:
+        jobs.ensure_running(running)
+        return running
+    try:
+        n = len(_backup_files(register_rows(p.id)))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        n = 0
+    return jobs.start(WRAP_KIND, p.id, {'pid': p.id, 'force': bool(force), 'host_url': host_url},
+                      user_id=user_id, sync=n <= WRAP_INLINE_MAX)
+
+
+def wrap_result(job):
+    job = db.session.get(BackgroundJob, job.id)
+    return jobs.result(job) if job is not None and job.status == 'done' else {}
+
+
+def wrap_status(pid):
+    """The latest wrap job for the wrap review page (None when never run)."""
+    job = jobs.latest(WRAP_KIND, pid)
+    if job is None:
+        return None
+    jobs.ensure_running(job)
+    res = jobs.result(job)
+    files = res.get('files') or []
+    return {"id": job.id, "status": job.status, "error": job.error, "progress": jobs.progress(job),
+            "running": job.status in ('queued', 'running'),
+            "stopped": bool(res.get('stopped')), "wrapped": bool(res.get('wrapped')),
+            "checked": res.get('checked'), "renamed": res.get('renamed'), "problems": res.get('problems'),
+            "bad": [f for f in files if f.get("status") != FILE_OK][:100],
+            "log_path": res.get('log_path'), "has_log": bool(files)}
+
+
+@app.route("/projects/<int:pid>/wrap/file-log.xlsx")
+@login_required
+def project_wrap_file_log(pid):
+    import ledger_export as lx
+    _require_project_role(pid, 'viewer')
+    p = ProjectSheet.query.get_or_404(pid)
+    job = jobs.latest(WRAP_KIND, pid)
+    if job is None:
+        abort(404)
+    name = f"{_stem(p)}_wrap_file_log_{(job.created_at or datetime.utcnow()).strftime('%Y%m%d')}.xlsx"
+    return Response(lx.ledger_xlsx(wrap_log_sheets(p, jobs.result(job))),
+                    mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})

@@ -112,11 +112,42 @@
   </div>
   {% endif %}
 
-  {% if rename_waiting %}
+  {% set wj = wrap_job %}
+  {% if wj and wj.running %}
+  <meta http-equiv="refresh" content="4">
   <div class="explain">
-    <b>{{ rename_waiting }} backup file{{ '' if rename_waiting == 1 else 's' }} still {{ 'has its' if rename_waiting == 1 else 'have their' }} old name.</b>
-    Rename them to number, date, vendor and total before you wrap:
-    <a href="{{ url_for('receipt_register', pid=project.id) }}">open the receipt register</a>.
+    <b>Wrapping.</b>
+    {% if wj.progress.phase == 'renaming' %}Renaming the backup files.
+    {% elif wj.progress.phase == 'checking' %}Checking each backup file: {{ wj.progress.done or 0 }} of {{ wj.progress.total or 0 }}.
+    {% else %}Filing the Wrap Book and moving the folder.{% endif %}
+    This runs in the background; you can leave this page. It refreshes on its own.
+  </div>
+  {% elif wj and wj.status == 'failed' %}
+  <div class="explain" style="border-left-color:#b91c1c"><b>The wrap stopped with an error.</b> {{ wj.error }} Nothing was moved. Try again.</div>
+  {% elif wj and wj.stopped and project.status != 'wrapped' %}
+  <h2 id="wrap-files">Backup files that need attention <span class="muted">— {{ wj.problems }} of {{ wj.checked }}</span></h2>
+  <div class="explain" style="border-left-color:#b91c1c">
+    <b>The project is not wrapped yet.</b> {{ wj.renamed or 0 }} file{{ '' if wj.renamed == 1 else 's' }} renamed; these could not be confirmed as named and in place.
+    Fix them and wrap again, or wrap anyway. <a href="{{ url_for('project_wrap_file_log', pid=project.id) }}">Download the file log</a>
+  </div>
+  <table>
+    <thead><tr><th>Backup</th><th>File</th><th>Problem</th></tr></thead>
+    <tbody>
+    {% for f in wj.bad %}
+      <tr><td>{{ f.label or '' }}<br><span class="muted">{{ f.vendor }} · {{ f.date or '' }}</span></td>
+          <td>{{ f.name or '—' }}{% if f.want and f.want != f.name %}<br><span class="muted">should be {{ f.want }}</span>{% endif %}</td>
+          <td class="bad">{{ f.status }}{% if f.note %}<br><span class="muted">{{ f.note }}</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% elif wj and wj.has_log %}
+  <div class="explain">Last wrap file check: {{ wj.checked }} backup file{{ '' if wj.checked == 1 else 's' }} checked, {{ wj.renamed or 0 }} renamed, {{ wj.problems or 0 }} needing attention.
+    <a href="{{ url_for('project_wrap_file_log', pid=project.id) }}">Download the file log</a></div>
+  {% endif %}
+  {% if rename_waiting and not (wj and wj.running) %}
+  <div class="explain">
+    <b>Wrap renames {{ rename_waiting }} backup file{{ '' if rename_waiting == 1 else 's' }}</b> to number, date, vendor and total, checks every backup is in place, and writes a file log, before the folder moves.
+    <a href="{{ url_for('receipt_register', pid=project.id) }}">See the new names on the receipt register</a>.
   </div>
   {% endif %}
 
@@ -124,10 +155,18 @@
     <a class="btn btn-book" href="{{ url_for('project_wrap_book_pdf', pid=project.id) }}">📕 Download Wrap Book (PDF)</a>
     <a class="btn btn-book" href="{{ url_for('receipt_register', pid=project.id) }}">Receipt register</a>
     <form method="POST" action="{{ url_for('project_wrap', pid=project.id) }}" style="margin:0"
-          onsubmit="return confirm('Wrap {{ project.name | e }}? The Wrap Book PDF will be generated and filed, then the Dropbox folder moves to _WRAPPED PROJECTS.')">
+          onsubmit="return confirm('Wrap {{ project.name | e }}? Backup files are renamed and checked, the Wrap Book is filed, then the Dropbox folder moves to _WRAPPED PROJECTS.')">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="btn btn-wrap"{% if bc.red %} disabled style="opacity:.5;cursor:not-allowed" title="Needs backup blocks wrap"{% endif %}>✅ Wrap project</button>
+      <button type="submit" class="btn btn-wrap"{% if bc.red or (wj and wj.running) %} disabled style="opacity:.5;cursor:not-allowed" title="{{ 'Needs backup blocks wrap' if bc.red else 'Wrapping now' }}"{% endif %}>✅ Wrap project</button>
     </form>
+    {% if wj and wj.stopped and not wj.running and not bc.red and project.status != 'wrapped' %}
+    <form method="POST" action="{{ url_for('project_wrap', pid=project.id) }}" style="margin:0"
+          onsubmit="return confirm('Wrap anyway? {{ wj.problems }} backup file(s) could not be confirmed. They are listed in the file log.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="force" value="1">
+      <button type="submit" class="btn btn-book" style="background:#b45309">Wrap anyway</button>
+    </form>
+    {% endif %}
     <span class="muted" style="font-size:9.5pt">You can re-open the Wrap Book any time — wrapped
       projects stay fully readable.</span>
   </div>

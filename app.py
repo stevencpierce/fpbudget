@@ -6063,12 +6063,14 @@ def project_wrap_review(pid):
         db.session.rollback()
         data["backup_counts"] = {'red': 0, 'yellow': 0}
     try:
-        from routes.receipt_register import rename_plan
-        data["rename_waiting"] = len(rename_plan(pid))
+        from routes import receipt_register as _rr
+        data["rename_waiting"] = len(_rr.rename_plan(pid))
         db.session.commit()
+        data["wrap_job"] = _rr.wrap_status(pid)
     except Exception:
+        logging.exception("[wrap review] file status failed for pid=%s", pid)
         db.session.rollback()
-        data["rename_waiting"] = 0
+        data["rename_waiting"], data["wrap_job"] = 0, None
     return render_template("wrap_review.html", **data)
 
 
@@ -6112,24 +6114,12 @@ def _move_flash(mv):
             if n else " Folder moved.")
 
 
-@app.route("/projects/<int:pid>/wrap", methods=["POST"])
-@login_required
-def project_wrap(pid):
-    p = ProjectSheet.query.get_or_404(pid)
-    # The backup rule (2026-12-04): a coded charge with no receipt, invoice
-    # or written reason ("Needs backup", red) blocks wrap. Refunds and
-    # credits with no backup (yellow) do not.
-    try:
-        from routes.receipts import needs_backup_counts
-        _red = needs_backup_counts(pid).get('red', 0)
-    except Exception:
-        logging.exception("[wrap] backup check failed for pid=%s", pid)
-        db.session.rollback()
-        _red = 0
-    if _red:
-        flash(f"{_red} charge{'s' if _red != 1 else ''} still need{'s' if _red == 1 else ''} backup. "
-              "Attach a receipt or invoice, or write the reason, then wrap.", "error")
-        return redirect(url_for("project_wrap_review", pid=pid))
+def _wrap_finish(p, host_url=None):
+    """The wrap itself, after the file check: Wrap Book filed, folder moved
+    to _WRAPPED PROJECTS, status wrapped, logged. Returns the flash text.
+    Needs a request context (routes.receipt_register._run_wrap makes one
+    when it runs in the background)."""
+    pid = p.id
     # Wrap ≠ archive (owner 2026-10-08): wrapping generates the Wrap Book
     # (final cost report + line↔backup ledger + exceptions) and files it
     # into the project's Dropbox folder BEFORE the folder moves to
@@ -6137,7 +6127,7 @@ def project_wrap(pid):
     try:
         data = _build_wrap_book_data(pid)
         html_str = render_template("wrap_book.html", **data)
-        pdf_bytes = WeasyprintHTML(string=html_str, base_url=request.host_url).write_pdf()
+        pdf_bytes = WeasyprintHTML(string=html_str, base_url=host_url or request.host_url).write_pdf()
         if p.dropbox_folder:
             stamp = date.today().strftime("%Y-%m-%d")
             base = _project_root_for(p)
@@ -6166,8 +6156,43 @@ def project_wrap(pid):
                              'dropbox_move_error': (mv or {}).get('error')},
                       note=f'Wrapped project "{p.name}"' + _move_note(mv))
     except Exception: pass
-    flash(f"Project '{p.name}' wrapped." + _move_flash(mv), "success")
-    return redirect(url_for("dashboard"))
+    return f"Project '{p.name}' wrapped." + _move_flash(mv)
+
+
+@app.route("/projects/<int:pid>/wrap", methods=["POST"])
+@login_required
+def project_wrap(pid):
+    """Wrap (2026-12-04): refused while a charge needs backup; then ONE job
+    (routes.receipt_register._run_wrap) renames every backup to its wrap
+    name, checks each file is where its row says, writes the wrap file
+    log, and only then files the Wrap Book and moves the folder. A file
+    that could not be renamed or found stops the wrap and is listed on
+    the wrap review ("Wrap anyway" is a person's click)."""
+    p = ProjectSheet.query.get_or_404(pid)
+    # The backup rule (2026-12-04): a coded charge with no receipt, invoice
+    # or written reason ("Needs backup", red) blocks wrap. Refunds and
+    # credits with no backup (yellow) do not.
+    try:
+        from routes.receipts import needs_backup_counts
+        _red = needs_backup_counts(pid).get('red', 0)
+    except Exception:
+        logging.exception("[wrap] backup check failed for pid=%s", pid)
+        db.session.rollback()
+        _red = 0
+    if _red:
+        flash(f"{_red} charge{'s' if _red != 1 else ''} still need{'s' if _red == 1 else ''} backup. "
+              "Attach a receipt or invoice, or write the reason, then wrap.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
+    from routes import receipt_register as _rr
+    job = _rr.start_wrap(p, force=bool(request.form.get('force')), host_url=request.host_url,
+                         user_id=current_user.id)
+    res = _rr.wrap_result(job)
+    if res.get('wrapped'):
+        flash(res.get('flash') or f"Project '{p.name}' wrapped.", "success")
+        return redirect(url_for("dashboard"))
+    if res.get('stopped'):
+        flash(f"Wrap stopped: {res.get('problems', 0)} backup file(s) need attention. See the list below.", "error")
+    return redirect(url_for("project_wrap_review", pid=pid))
 
 
 def _release_pool_on_archive(pid):

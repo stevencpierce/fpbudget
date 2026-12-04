@@ -96,7 +96,7 @@
     {% if rows %}<tfoot><tr><td colspan="3"><b>{{ rows | length }} charge{{ '' if rows | length == 1 else 's' }}</b></td><td class="num"><b>{{ '{:,.2f}'.format(total) }}</b></td><td colspan="3"></td></tr></tfoot>{% endif %}
   </table>
   </div>
-  <p class="rr-muted" style="font-size:.78rem;margin-top:10px">A number is never reused or changed. Files keep their current names until someone renames them at wrap; the name after the arrow is what each backup will be called then. File names carry no dashes.</p>
+  <p class="rr-muted" style="font-size:.78rem;margin-top:10px">A number is never reused or changed. Files keep their current names until the project wraps; the name after the arrow is what each backup will be called then. File names carry no dashes.</p>
 </div>
 {% endblock %}
 
@@ -163,9 +163,9 @@
     } else {
       if (j.waiting) {
         h += '<b>' + j.waiting + ' backup file' + (j.waiting === 1 ? '' : 's') + ' still ' + (j.waiting === 1 ? 'has its' : 'have their') + ' old name.</b> ' +
-          '<span class="rr-muted">At wrap each is renamed to its number, date, vendor and total, with no dashes or special characters. For example: ' +
+          '<span class="rr-muted">Wrap renames each to its number, date, vendor and total, with no dashes or special characters. For example: ' +
           (j.sample || []).slice(0, 2).map(function (x) { return FP.esc(x.old) + ' → ' + FP.esc(x.new); }).join('; ') + '</span>' +
-          (isOwner ? '<div style="margin-top:8px"><button type="button" class="pay-btn" id="rr-rename-go">Rename ' + j.waiting + ' backup file' + (j.waiting === 1 ? '' : 's') + '</button></div>' : '');
+          ' <span class="rr-muted">This happens when the project wraps.</span>';
       }
       if (job && job.status === 'done' && job.renamed) {
         h += '<div style="margin-top:' + (j.waiting ? 8 : 0) + 'px">' + (job.undo_of ? 'Old names put back on ' : 'Last rename: ') + job.renamed + ' file(s)' +
@@ -176,11 +176,7 @@
       }
     }
     rbox.innerHTML = h;
-    var go = document.getElementById('rr-rename-go'), un = document.getElementById('rr-rename-undo');
-    if (go) go.onclick = function () {
-      if (!confirm('Rename ' + j.waiting + ' backup file(s) in Dropbox to their wrap names? You can put the old names back afterwards.')) return;
-      go.disabled = true; post({}).then(rshow);
-    };
+    var un = document.getElementById('rr-rename-undo');
     if (un) un.onclick = function (e) {
       e.preventDefault();
       if (!confirm('Put the old file names back on ' + job.renamed + ' file(s)?')) return;

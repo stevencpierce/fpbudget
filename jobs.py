@@ -153,7 +153,7 @@ def _spawn(job_id, sync=False):
                      name=f"job-{job_id}").start()
 
 
-def start(kind, project_id, params=None, user_id=None):
+def start(kind, project_id, params=None, user_id=None, sync=False):
     if kind not in HANDLERS:
         raise ValueError(f"unknown job kind {kind!r}")
     job = BackgroundJob(kind=kind, project_id=project_id, status='queued',
@@ -162,7 +162,7 @@ def start(kind, project_id, params=None, user_id=None):
                         heartbeat_at=datetime.utcnow())
     db.session.add(job)
     db.session.commit()
-    _spawn(job.id)
+    _spawn(job.id, sync=sync)
     return job
 
 
