@@ -70,9 +70,9 @@ def project_setup(pid):
     start = p.start_date or b_start
     initials = p.client_initials or pc.suggest_initials(p.client_name)
     suggested = None
-    if not p.project_code and initials and start:
+    if not p.project_code and initials:
         try:
-            suggested = pc.next_free_code(pc.code_base(initials, start), p.id)
+            suggested = pc.next_free_code(pc.code_base(initials, p.id), p.id)
         except pc.StageError:
             suggested = None
     return render_template(
@@ -93,7 +93,7 @@ def project_setup_preview(pid):
     p = ProjectSheet.query.get_or_404(pid)
     try:
         code = p.project_code or pc.next_free_code(
-            pc.code_base(request.args.get('initials'), _date(request.args.get('start'))), p.id)
+            pc.code_base(request.args.get('initials'), p.id), p.id)
     except pc.StageError as e:
         return jsonify({'ok': False, 'error': str(e)})
     return jsonify({'ok': True, 'code': code, 'to_number': pc.eligible_count(pid)})

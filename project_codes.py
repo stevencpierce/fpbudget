@@ -7,14 +7,17 @@ estimate | awarded | wrapping, NULL for every project from before stages
 `status='wrapped'`. Read it only through `project_stage(p)`; "may this
 project receive charges or documents" is `accepts_spend(p)`.
 
-Project code: client initials + YYMM of production start (`GH-2609`), a
-letter for a second project of that client in that month (`GH-2609B`).
+Project code (Steven, Dec 4 2026): client shorthand + the project's own
+number (`CL-313`) — it supersedes the month-based `GH-2609` of Nov 23,
+which stays valid on any project that already has one (a code is never
+rewritten). The project number is unique, so a letter (`CL-313B`) only
+appears when an older month-style code happens to collide.
 Set at Award, then frozen (a super-admin may correct it until a reference
 number exists). Recognise codes only against the real list
 (`find_codes_in`), never a loose letters-digits pattern — GrubHub's own PO
 was `WG-5465`.
 
-Reference number: `<code>-<seq:04d>` (`GH-2609-0147`), one per expense,
+Reference number: `<code>-<seq:04d>` (`CL-313-0147`), one per expense,
 given the first time the expense is coded (line, section or split) in a
 project that has a code, never reused or renumbered. The ONE write is
 `assign_ref_numbers(pid)`; a flush hook calls it for every project whose
@@ -42,7 +45,7 @@ SETTABLE_STAGES = ('estimate', 'awarded', 'wrapping')
 ESTIMATE_MESSAGE = ("This project is still an Estimate — it cannot receive charges or "
                     "documents until it is awarded (Project setup → Award).")
 
-CODE_RE = re.compile(r'^[A-Z]{1,6}-\d{4}[A-Z]?$')
+CODE_RE = re.compile(r'^[A-Z]{1,6}-\d{1,7}[A-Z]?$')
 _INITIALS_RE = re.compile(r'^[A-Z]{1,6}$')
 _COMPANY_WORDS = {'LLC', 'INC', 'INC.', 'CO', 'CO.', 'CORP', 'LTD', 'THE', 'AND', '&',
                   'PRODUCTIONS', 'PRODUCTION', 'COMPANY'}
@@ -134,14 +137,16 @@ def normalize_initials(s):
     return s
 
 
-def code_base(initials, start_date):
-    if not start_date:
-        raise StageError("A production start date (month) is needed for the code.")
-    return f"{normalize_initials(initials)}-{start_date.strftime('%y%m')}"
+def code_base(initials, project_number):
+    """Client shorthand + project number: CL-313 (Steven, Dec 4 2026)."""
+    if not project_number:
+        raise StageError("The project needs to be saved before it gets a code.")
+    return f"{normalize_initials(initials)}-{int(project_number)}"
 
 
 def next_free_code(base, exclude_pid=None, conn=None):
-    """GH-2609 if free, else GH-2609B, GH-2609C …"""
+    """CL-313 if free, else CL-313B … (only an older month-style code can
+    hold it; the project number itself is unique)."""
     conn = conn or db.session.connection()
     taken = {r[0] for r in conn.execute(sa.text(
         "SELECT project_code FROM project_sheet WHERE project_code LIKE :b AND id <> :x"),
@@ -157,7 +162,7 @@ def next_free_code(base, exclude_pid=None, conn=None):
 def validate_code(code, exclude_pid=None):
     code = (code or '').strip().upper()
     if not CODE_RE.match(code):
-        raise StageError("A project code looks like GH-2609 or GH-2609B.")
+        raise StageError("A project code looks like CL-313: client shorthand, a dash, the project number.")
     clash = (ProjectSheet.query
              .filter(ProjectSheet.project_code == code,
                      ProjectSheet.id != (exclude_pid or 0)).first())
@@ -196,7 +201,7 @@ def award(p, initials, start_date, end_date=None, code=None):
             raise StageError(f"This project's code is already {p.project_code}.")
     else:
         p.project_code = (validate_code(code, p.id) if code
-                          else next_free_code(code_base(initials, start_date), p.id))
+                          else next_free_code(code_base(initials, p.id), p.id))
     p.client_initials = initials
     p.start_date = start_date or p.start_date
     p.end_date = end_date or p.end_date
@@ -222,7 +227,7 @@ def folder_shorthand(text):
 
 
 def award_folder_name(code, shorthand):
-    """"GH-2609_CLIBURN 26" — the ONE rule for an awarded folder's name."""
+    """"CL-313_CLIBURN 26" — the ONE rule for an awarded folder's name."""
     short = folder_shorthand(shorthand)
     if not code:
         return None
@@ -357,9 +362,9 @@ def _plan_code(conn, pid):
         initials = normalize_initials(initials) if initials else ''
     except StageError:
         initials = ''
-    if not initials or not start:
-        return initials or None, start, guessed, None
-    return initials, start, guessed, next_free_code(code_base(initials, start), pid, conn)
+    if not initials:
+        return None, start, guessed, None
+    return initials, start, guessed, next_free_code(code_base(initials, pid), pid, conn)
 
 
 def auto_award(pid, conn=None):
@@ -419,14 +424,14 @@ def backfill_plan():
             item = {'id': r[0], 'name': r[1], 'client': r[2], 'status': r[5],
                     'initials': initials, 'start': start, 'guessed': guessed,
                     'to_number': eligible_count(r[0], conn)}
-            (award if (initials and start) else manual).append(item)
+            (award if initials else manual).append(item)
         elif r[5] == 'active' and r[6] != 'estimate' and not estimate_holdings(r[0])['total']:
             estimate.append({'id': r[0], 'name': r[1], 'client': r[2]})
-    award.sort(key=lambda x: (x['start'], x['id']))
+    award.sort(key=lambda x: x['id'])
     # Codes in that order, each seeing the ones before it.
     planned = set()
     for it in award:
-        it['code'] = next_free_code_after(code_base(it['initials'], it['start']), planned,
+        it['code'] = next_free_code_after(code_base(it['initials'], it['id']), planned,
                                           it['id'], conn)
         planned.add(it['code'])
     return {'award': award, 'manual': manual, 'estimate': estimate}

@@ -107,6 +107,11 @@ def ctx():
     return {"app": app, "client": c}
 
 
+def GH():
+    """The first GrubHub project's code: shorthand + project number."""
+    return f"GH-{S['gh']}"
+
+
 def test_stage_rule(ctx):
     with ctx["app"].app_context():
         assert pc.project_stage(ProjectSheet(name="x", status='active')) == 'awarded'
@@ -122,7 +127,7 @@ def test_initials_and_codes(ctx):
         assert pc.suggest_initials("GrubHub") == "GH"
         assert pc.suggest_initials("Global Industrial Run Strong") == "GIRS"
         assert pc.suggest_initials("Ventana Productions LLC") == "VE"
-        assert pc.code_base("gh", date(2026, 9, 14)) == "GH-2609"
+        assert pc.code_base("gh", 313) == "GH-313"
         with pytest.raises(pc.StageError):
             pc.validate_code("GH2609")
 
@@ -145,10 +150,10 @@ def test_award_numbers_oldest_first(ctx):
         p = db.session.get(ProjectSheet, pid)
         n = pc.award(p, "gh", date(2026, 9, 14), date(2026, 11, 30))
         db.session.commit()
-        assert n == 3 and p.project_code == "GH-2609" and pc.project_stage(p) == 'awarded'
-        assert _ref(early) == "GH-2609-0001"
-        assert _ref(split_parent) == "GH-2609-0002"
-        assert _ref(late) == "GH-2609-0003"
+        assert n == 3 and p.project_code == f"GH-{pid}" and pc.project_stage(p) == 'awarded'
+        assert _ref(early) == (GH() + "-0001")
+        assert _ref(split_parent) == (GH() + "-0002")
+        assert _ref(late) == (GH() + "-0003")
         for tid in (uncoded, not_proj, backup):
             assert _ref(tid) is None
         S['uncoded'], S['early'] = uncoded, early
@@ -162,9 +167,9 @@ def test_second_project_same_month_gets_letter(ctx):
         assert pc.suggest_initials("GrubHub") == "GH"   # reused from the first project
         pc.award(p, "GH", date(2026, 9, 2))
         db.session.commit()
-        assert p.project_code == "GH-2609B"
-        assert pc.find_codes_in("Re: GH-2609 invoice, PO WG-5465") == ["GH-2609"]
-        assert pc.find_codes_in("Fwd: GH-2609B call sheet") == ["GH-2609B"]
+        assert p.project_code == f"GH-{pid}"      # the project number makes it unique
+        assert pc.find_codes_in(f"Re: {GH()} invoice, PO WG-5465") == [GH()]
+        assert pc.find_codes_in(f"Fwd: GH-{pid} call sheet") == [f"GH-{pid}"]
         assert pc.find_codes_in("WG-5465") == []
 
 
@@ -173,7 +178,7 @@ def test_flush_hook_numbers_on_first_coding(ctx):
         t = db.session.get(Transaction, S['uncoded'])
         t.budget_line_id = S['gh_line']
         db.session.commit()
-        assert _ref(S['uncoded']) == "GH-2609-0004"
+        assert _ref(S['uncoded']) == (GH() + "-0004")
         # Uncode and recode in the same project: the number stays.
         t = db.session.get(Transaction, S['uncoded'])
         t.budget_line_id = None
@@ -181,7 +186,7 @@ def test_flush_hook_numbers_on_first_coding(ctx):
         t = db.session.get(Transaction, S['uncoded'])
         t.account_code = 1100
         db.session.commit()
-        assert _ref(S['uncoded']) == "GH-2609-0004"
+        assert _ref(S['uncoded']) == (GH() + "-0004")
         # Released and coded by another project: that project's next number.
         t = db.session.get(Transaction, S['uncoded'])
         t.account_code = None
@@ -191,7 +196,7 @@ def test_flush_hook_numbers_on_first_coding(ctx):
         t.project_id = S['gh2']
         t.budget_line_id = S['gh2_line']
         db.session.commit()
-        assert _ref(S['uncoded']) == "GH-2609B-0001"
+        assert _ref(S['uncoded']) == f"GH-{S['gh2']}-0001"
         assert db.session.get(ProjectSheet, S['gh']).ref_seq_last == 4   # never reused
 
 
@@ -217,14 +222,14 @@ def test_routes(ctx):
     r = c.get(f"/admin/projects/estimate-holdings?format=json")
     assert any(x['id'] == pid for x in r.get_json()['projects'])
     r = c.get(f"/projects/{pid}/setup/preview.json?initials=VE&start=2026-10-05")
-    assert r.get_json()['code'] == "VE-2610"
+    assert r.get_json()['code'] == f"VE-{pid}"
     r = c.post(f"/projects/{pid}/setup/award",
                data={"initials": "VE", "start_date": "2026-10-05", "csrf_token": "t"})
     assert r.status_code == 302
     r = c.post(f"/projects/{pid}/setup/stage", data={"stage": "estimate", "csrf_token": "t"})
     with ctx["app"].app_context():
         p = db.session.get(ProjectSheet, pid)
-        assert p.project_code == "VE-2610" and pc.project_stage(p) == 'awarded'
+        assert p.project_code == f"VE-{pid}" and pc.project_stage(p) == 'awarded'
     r = c.get(f"/admin/projects/estimate-holdings?format=json")
     assert not any(x['id'] == pid for x in r.get_json()['projects'])
 
@@ -275,10 +280,10 @@ def test_reference_numbers_reach_the_screens(ctx):
         t.budget_line_id = lid
         db.session.commit()
     j = c.get(f"/projects/{pid}/actuals/transaction/{early}/detail.json").get_json()
-    assert j["txn"]["ref"] == "GH-2609-0001"
+    assert j["txn"]["ref"] == (GH() + "-0001")
     j = c.get(f"/projects/{pid}/actuals/line/{lid}/transactions.json").get_json()
     refs = {r["id"]: r.get("ref") for r in j["transactions"]}
-    assert refs[early] == "GH-2609-0001"
+    assert refs[early] == (GH() + "-0001")
 
 
 def test_ledger_export(ctx):
@@ -287,12 +292,12 @@ def test_ledger_export(ctx):
     c = ctx["client"]
     pid = S['gh']
     r = c.get(f"/projects/{pid}/ledger.csv")
-    assert r.status_code == 200 and "GH-2609_cost-ledger_" in r.headers["Content-Disposition"]
+    assert r.status_code == 200 and (GH() + "_cost-ledger_") in r.headers["Content-Disposition"]
     text = r.data.decode("utf-8-sig")
     assert text.splitlines()[0].startswith("Reference,Date,Payee")
-    assert "GH-2609-0001" in text and "GH-2609-0003" in text
+    assert (GH() + "-0001") in text and (GH() + "-0003") in text
     # The split charge is one row per piece and keeps its one number.
-    assert text.count("GH-2609-0002") == 1
+    assert text.count((GH() + "-0002")) == 1
     # Not project / absorbed receipts never appear.
     assert ",70.0," not in text
     r = c.get(f"/projects/{pid}/ledger.xlsx")
@@ -300,9 +305,9 @@ def test_ledger_export(ctx):
     assert wb.sheetnames == ["Ledger", "By line", "Payees", "Documents", "Waivers", "Read me"]
     ws = wb["Ledger"]
     refs = [row[0] for row in ws.iter_rows(min_row=2, values_only=True)]
-    assert "GH-2609-0001" in refs
+    assert (GH() + "-0001") in refs
     by_line = list(wb["By line"].iter_rows(min_row=2, values_only=True))
-    assert any("GH-2609-0001" in (row[6] or "") for row in by_line)
+    assert any((GH() + "-0001") in (row[6] or "") for row in by_line)
     assert c.get(f"/projects/{pid}/ledger.pdf").status_code == 404
 
 
@@ -318,7 +323,7 @@ def test_first_working_budget_awards_the_project(ctx):
         db.session.commit()
         p = db.session.get(ProjectSheet, pid)
         db.session.refresh(p)
-        assert pc.project_stage(p) == 'awarded' and p.project_code == "CF-2703"
+        assert pc.project_stage(p) == 'awarded' and p.project_code == f"CF-{pid}"
         assert not pc.needs_code(p)
         # A budget switched to Working awards too; no client and no dates →
         # awarded (it takes charges) but Project setup asks for the code.
@@ -334,7 +339,7 @@ def test_first_working_budget_awards_the_project(ctx):
         b = Budget.query.filter_by(project_id=pid).filter(Budget.budget_mode == 'working').first()
         b.name = "Cliburn Working v1 (renamed)"
         db.session.commit()
-        assert db.session.get(ProjectSheet, pid).project_code == "CF-2703"
+        assert db.session.get(ProjectSheet, pid).project_code == f"CF-{pid}"
 
 
 def test_backfill_existing_projects(ctx):
@@ -366,8 +371,8 @@ def test_backfill_existing_projects(ctx):
         db.session.commit()
     j = c.get("/admin/projects/codes?format=json").get_json()
     codes = {it['id']: it['code'] for it in j['award']}
-    assert codes[earlier] == "VE-2605" and codes[later] == "VE-2605B"
-    assert codes[wrapped] == "VE-2501"
+    assert codes[earlier] == f"VE-{earlier}" and codes[later] == f"VE-{later}"
+    assert codes[wrapped] == f"VE-{wrapped}"
     assert noclient in {it['id'] for it in j['manual']}
     assert idle in {it['id'] for it in j['estimate']}
     with ctx["app"].app_context():
@@ -375,10 +380,10 @@ def test_backfill_existing_projects(ctx):
     r = c.post("/admin/projects/codes", data={"csrf_token": "t"})
     assert r.status_code == 200
     with ctx["app"].app_context():
-        assert db.session.get(ProjectSheet, earlier).project_code == "VE-2605"
-        assert _ref(coded) == "VE-2605-0001"
+        assert db.session.get(ProjectSheet, earlier).project_code == f"VE-{earlier}"
+        assert _ref(coded) == f"VE-{earlier}-0001"
         w = db.session.get(ProjectSheet, wrapped)
-        assert w.project_code == "VE-2501" and pc.project_stage(w) == 'wrapped'
+        assert w.project_code == f"VE-{wrapped}" and pc.project_stage(w) == 'wrapped'
         assert pc.project_stage(db.session.get(ProjectSheet, idle)) == 'estimate'
         assert pc.needs_code(db.session.get(ProjectSheet, noclient))
     # Run again: nothing left to do.

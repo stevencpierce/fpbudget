@@ -1,7 +1,7 @@
 """project_sheet.folder_at_award (2026-12-04).
 
 True on a project created from now on: at Award its Dropbox folder is
-renamed to project code + shorthand ("GH-2609_CLIBURN 26"). NULL / False
+renamed to project code + shorthand ("CL-313_CLIBURN 26"). NULL / False
 = an existing project, whose folder is never renamed (Steven, Cliburn
 2025 wrap). Cleared once the rename is done.
 

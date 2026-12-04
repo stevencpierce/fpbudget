@@ -33,9 +33,8 @@
   </div>
   <p class="pc-intro">
     {% if applied %}Done. The lists below are what was applied.{% else %}Nothing has changed yet — this is the preview.{% endif %}
-    A project with a Working budget is a real job: it gets its code (client initials + production start month) and its
-    coded expenses get reference numbers, oldest first. Earlier projects take the plain code, a later one in the same
-    month takes a letter. A project with no Working budget that holds nothing becomes an Estimate.
+    A project with a Working budget is a real job: it gets its code (client shorthand + project number, e.g. CL-313) and its
+    coded expenses get reference numbers, oldest first. A project with no Working budget that holds nothing becomes an Estimate.
   </p>
 
   <h2 class="pc-h">Get a code ({{ plan.award|length }})</h2>
@@ -45,7 +44,7 @@
     {% for it in plan.award %}
     <tr><td><a href="{{ url_for('project_setup', pid=it.id) }}">{{ it.name }}</a>{% if it.status == 'wrapped' %} <span class="pc-guess">(wrapped)</span>{% endif %}</td>
         <td>{{ it.client or '—' }} ({{ it.initials }})</td>
-        <td>{{ it.start.strftime('%b %Y') }}{% if it.guessed %} <span class="pc-guess" title="No start date on the project or its budgets — the month from its Dropbox folder name">guessed</span>{% endif %}</td>
+        <td>{{ it.start.strftime('%b %Y') if it.start else '—' }}{% if it.guessed %} <span class="pc-guess" title="No start date on the project or its budgets — the month from its Dropbox folder name">guessed</span>{% endif %}</td>
         <td class="pc-code">{{ it.code }}</td>
         <td class="n">{{ it.numbered if applied else it.to_number }}</td></tr>
     {% endfor %}
@@ -58,7 +57,7 @@
     <tr><th>Project</th><th>Missing</th></tr>
     {% for it in plan.manual %}
     <tr><td><a href="{{ url_for('project_setup', pid=it.id) }}">{{ it.name }}</a></td>
-        <td>{% if not it.initials %}client initials{% endif %}{% if not it.initials and not it.start %} and {% endif %}{% if not it.start %}start month{% endif %} — set it in Project setup</td></tr>
+        <td>client shorthand — set it in Project setup</td></tr>
     {% endfor %}
   </table>
   {% else %}<div class="pc-empty">None.</div>{% endif %}

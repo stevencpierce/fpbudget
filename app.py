@@ -5266,7 +5266,7 @@ def _stamped_dest(root, p):
 
 def _rename_folder_at_award(p, shorthand=None):
     """At Award, a NEW project's folder takes its code + shorthand —
-    "GH-2609_CLIBURN 26" (Steven, Cliburn 2025 wrap, 2026-12-04). Only when
+    "CL-313_CLIBURN 26" (Steven, Cliburn 2025 wrap, 2026-12-04). Only when
     `folder_at_award` is set (projects created from then on); an older
     project's folder is never renamed. Goes through _move_project_folder,
     so every stored path follows. Does NOT commit. Returns the move result,

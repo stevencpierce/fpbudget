@@ -190,7 +190,7 @@ TOOLS = [
     {"id": "project-codes", "group": "Ledger & QuickBooks",
      "title": "Give existing projects their codes", "method": "GET",
      "url": "/admin/projects/codes", "open": "tab",
-     "desc": "One-time setup for projects from before codes (2026-11-23). Preview lists every project with a Working budget and the code it would get (client initials + production start month, earliest first), how many coded expenses get reference numbers, projects that need a person to supply initials or a start month, and projects with no Working budget that would become Estimates. Run applies it, logged per project. New projects get their code on their own when their first Working budget is made."},
+     "desc": "One-time setup for projects from before codes (2026-11-23). Preview lists every project with a Working budget and the code it would get (client shorthand + project number, e.g. CL-313), how many coded expenses get reference numbers, projects that need a person to supply the client shorthand, and projects with no Working budget that would become Estimates. Run applies it, logged per project. New projects get their code on their own when their first Working budget is made."},
     {"id": "estimate-holdings", "group": "Ledger & QuickBooks",
      "title": "Estimates holding charges or documents", "method": "GET",
      "url": "/admin/projects/estimate-holdings", "open": "tab",

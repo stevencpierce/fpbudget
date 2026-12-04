@@ -151,7 +151,7 @@ class ProjectSheet(db.Model):
     # Nov 23): estimate | awarded | wrapping; NULL = a project from before
     # stages (reads as awarded). Wrapped is still status='wrapped'. Read
     # it ONLY through project_codes.project_stage(p). `project_code` is
-    # client initials + YYMM of production start (GH-2609, GH-2609B),
+    # client initials + YYMM of production start (CL-313 since 2026-12-04; older: GH-2609),
     # set at Award and frozen; `ref_seq_last` is the last reference
     # number handed out (project_codes.assign_ref_numbers).
     stage           = db.Column(db.String(12), nullable=True)
@@ -162,7 +162,7 @@ class ProjectSheet(db.Model):
     awarded_at      = db.Column(db.DateTime, nullable=True)
     ref_seq_last    = db.Column(db.Integer, nullable=True)
     # A project created from 2026-12-04 on: at Award its Dropbox folder is
-    # renamed to code + shorthand ("GH-2609_CLIBURN 26") — app.
+    # renamed to code + shorthand ("CL-313_CLIBURN 26") — app.
     # _rename_folder_at_award. NULL = an older project, never renamed.
     # Cleared once renamed (alembic 0033 + the essential pass).
     folder_at_award = db.Column(db.Boolean, nullable=True)
@@ -283,7 +283,7 @@ class Transaction(db.Model):
     claim_conflict_reason = db.Column(db.String(200), nullable=True)
 
     # Reference number (INTAKE_WRAP_HANDOFF, 2026-11-23; alembic 0030 +
-    # the essential pass): <project code>-<ref_seq:04d>, e.g. GH-2609-0147.
+    # the essential pass): <project code>-<ref_seq:04d>, e.g. CL-313-0147.
     # Given on first coding in a project that has a code, never reused or
     # renumbered; ref_project_id says which project's sequence it is from
     # (a row released and re-coded by ANOTHER project gets a new one).
