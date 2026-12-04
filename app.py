@@ -39157,6 +39157,7 @@ import routes.docs_relink  # noqa: E402,F401
 import routes.hidden_coded  # noqa: E402,F401
 import routes.project_setup  # noqa: E402,F401
 import routes.funding_backfill  # noqa: E402,F401
+import routes.receipt_import  # noqa: E402,F401
 
 
 if __name__ == "__main__":

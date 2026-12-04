@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Import receipts from Dropbox — FPBudget{% endblock %}
+
+{# ══════════════════════════════════════════════════════════════════════════
+   Import receipts from a Dropbox folder into a project (Cliburn 2025 wrap,
+   2026-12-04). Admin → Maintenance. Preview (nothing written) → Import (in
+   batches through the upload pipeline, the page repeats until the folder is
+   done; source files are never moved) → Match (the ONE engine, suggested
+   only — a person confirms in Actuals → Review matches).
+   Routes: routes/receipt_import.py.
+   ══════════════════════════════════════════════════════════════════════ #}
+{% block content %}
+<style>
+  .ri-page { max-width: 900px; margin: 0 auto; padding: 0 0 40px; }
+  .ri-intro { font-size: .86rem; color: var(--text-muted); margin: 0 0 16px; }
+  .ri-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 12px; }
+  .ri-form { display: grid; gap: 10px; }
+  .ri-form label { display: grid; gap: 4px; font-size: .82rem; color: var(--text-muted); }
+  .ri-form input, .ri-form select { width: 100%; }
+  .ri-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .ri-out { font-size: .84rem; white-space: pre-wrap; }
+  .ri-out.err { color: var(--red); }
+  .ri-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 10px 0 4px; }
+  .ri-bar > i { display: block; height: 100%; width: 0; background: var(--green, #22c55e); transition: width .3s; }
+  .ri-log { max-height: 260px; overflow: auto; font-size: .78rem; color: var(--text-muted); margin-top: 8px; }
+  .ri-log .bad { color: var(--red); }
+</style>
+<div class="pay-page ri-page">
+  <div class="pay-head">
+    <div class="pay-crumbs">
+      <a href="{{ url_for('dashboard') }}">FPBudget</a><span class="sep">/</span>
+      <a href="{{ url_for('admin_maintenance') }}">Maintenance</a><span class="sep">/</span>
+      <span class="cur">Import receipts from Dropbox</span>
+    </div>
+  </div>
+  <p class="ri-intro">Brings a folder of receipts into a project through the same pipeline as an upload: OCR, the date and amount typed in the filename, duplicate checks, filing into the project's folder. The source files stay where they are. When the folder is done, matching pairs the receipts with the project's charges as <b>suggestions</b> — nothing is confirmed until someone approves it in Actuals → Review matches.</p>
+
+  <div class="ri-card">
+    <div class="ri-form">
+      <label>Project
+        <select id="ri-pid">
+          <option value="">— pick —</option>
+          {% for p in projects %}<option value="{{ p.id }}"{% if p.id == pid %} selected{% endif %}>{{ p.name }}{% if p.project_code %} ({{ p.project_code }}){% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Dropbox folder (a path inside the operations folder, or one copied from Finder)
+        <input id="ri-src" placeholder="/250519_FPCL_CLIBURN 25/01_ADMIN/PROCESSED DOCUMENTS/RECEIPTS">
+      </label>
+    </div>
+    <div class="ri-acts">
+      <button type="button" class="pay-btn" id="ri-preview">Preview</button>
+      <button type="button" class="pay-btn primary" id="ri-run" disabled>Import</button>
+      <button type="button" class="pay-btn" id="ri-stop" hidden>Stop after this batch</button>
+      <button type="button" class="pay-btn" id="ri-match" disabled>Match to charges</button>
+    </div>
+  </div>
+
+  <div class="ri-card" id="ri-result" hidden>
+    <div class="ri-out" id="ri-msg"></div>
+    <div class="ri-bar" id="ri-bar" hidden><i></i></div>
+    <div class="ri-log" id="ri-log"></div>
+  </div>
+</div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const card = $('ri-result'), msg = $('ri-msg'), logEl = $('ri-log'), bar = $('ri-bar');
+  let total = 0, imported = 0, stop = false;
+  const tally = {};
+
+  function show(text, err) { card.hidden = false; msg.textContent = text; msg.className = 'ri-out' + (err ? ' err' : ''); }
+  function body(extra) { return Object.assign({ pid: $('ri-pid').value, source_path: $('ri-src').value }, extra || {}); }
+  async function post(url, b) {
+    const r = await fetch(url, { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = { error: 'HTTP ' + r.status }; }
+    if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  }
+  ['ri-pid', 'ri-src'].forEach(id => $(id).addEventListener('input', () => { $('ri-run').disabled = true; }));
+
+  $('ri-preview').addEventListener('click', async () => {
+    show('Listing the folder…'); logEl.textContent = ''; bar.hidden = true;
+    try {
+      const j = await post('/admin/actuals/receipt-import/preview.json', body());
+      total = j.to_import; imported = 0;
+      const sk = Object.entries(j.skipped || {}).map(([k, v]) => `${v} ${k}`).join(', ');
+      show(`${j.source_path}\n${j.files} receipt file(s) · ${j.already_here} already in ${j.project} · ${j.to_import} to import`
+           + (sk ? `\nSkipped: ${sk}` : '') + (j.sample.length ? `\nFirst: ${j.sample.join(', ')}` : ''));
+      $('ri-run').disabled = !j.to_import;
+      $('ri-match').disabled = false;
+    } catch (e) { show(e.message, true); }
+  });
+
+  $('ri-run').addEventListener('click', async () => {
+    if (!confirm(`Import ${total} file(s) into ${$('ri-pid').selectedOptions[0].text}? Each one is OCR'd and filed like an upload.`)) return;
+    stop = false; $('ri-run').disabled = true; $('ri-preview').disabled = true; $('ri-stop').hidden = false;
+    bar.hidden = false;
+    let after = '';
+    try {
+      for (;;) {
+        const j = await post('/admin/actuals/receipt-import/run.json', body({ after }));
+        after = j.after;
+        j.done.forEach(r => {
+          imported++;
+          tally[r.status] = (tally[r.status] || 0) + 1;
+          const line = document.createElement('div');
+          line.textContent = `${r.status} · ${r.name}` + (r.error ? ` — ${r.error}` : '');
+          if (r.status === 'error') line.className = 'bad';
+          logEl.prepend(line);
+        });
+        bar.firstElementChild.style.width = (total ? Math.min(100, 100 * imported / total) : 100) + '%';
+        show(`Imported ${imported} of ${total} · ` + Object.entries(tally).map(([k, v]) => `${v} ${k}`).join(' · ')
+             + (j.finished ? '\nFolder done. Run "Match to charges" next.' : ''));
+        if (j.finished || stop) break;
+      }
+    } catch (e) { show(`Stopped: ${e.message}. Run again to continue — files already imported are skipped.`, true); }
+    $('ri-stop').hidden = true; $('ri-preview').disabled = false; $('ri-match').disabled = false;
+  });
+  $('ri-stop').addEventListener('click', () => { stop = true; $('ri-stop').hidden = true; });
+
+  $('ri-match').addEventListener('click', async () => {
+    show('Matching receipts to charges…');
+    try {
+      const j = await post('/admin/actuals/receipt-import/match.json', body());
+      show(`${j.suggestions} suggested match(es) in ${j.project} (looked back ${j.lookback_days} days over ${j.qbo_unmatched} charges and ${j.doc_open} receipts).\n${j.note}`);
+    } catch (e) { show(e.message, true); }
+  });
+})();
+</script>
+{% endblock %}
