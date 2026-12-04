@@ -359,9 +359,15 @@ def _boxes(d):
             return None
         return {"page": page, "x": round(x1, 4), "y": round(y1, 4),
                 "w": round(x2 - x1, 4), "h": round(y2 - y1, 4)}
-    for field, keys in (('vendor', ('vendor',)), ('amount', ('total',)), ('date', ('date',))):
+    kept = data.get('_boxes') if isinstance(data.get('_boxes'), dict) else {}
+    vend = data.get('vendor') if isinstance(data.get('vendor'), dict) else {}
+    for field, keys in (('vendor', ('vendor.name', 'vendor.raw_name', 'vendor')),
+                        ('amount', ('total',)), ('date', ('date',))):
         for k in keys:
-            b = _box(data.get(k))
+            # fp_analyzer.flatten_boxes keeps them under _boxes; an answer
+            # stored before that may still carry the box on the field.
+            b = _box(kept.get(k)) or _box(data.get(k)) or (
+                _box(vend.get(k.split('.', 1)[1])) if k.startswith('vendor.') else None)
             if b:
                 out[field] = b
                 break

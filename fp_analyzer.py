@@ -1148,6 +1148,52 @@ def _veryfi_quota_clear():
         pass
 
 
+def veryfi_boxes_enabled():
+    """Position data is on unless VERYFI_BOUNDING_BOXES=0."""
+    return (os.environ.get('VERYFI_BOUNDING_BOXES', '1').strip().lower()
+            not in ('0', 'false', 'no', 'off'))
+
+
+_BOX_KEYS = ('bounding_box', 'bounding_region')
+
+
+def flatten_boxes(vr):
+    """Put a scanner answer back into its plain shape and keep the boxes
+    aside. Wherever a field came back as {"value": …, "bounding_box": …}
+    the value takes its place and the box is recorded under
+    vr['_boxes'][<dotted path>] (e.g. 'total', 'date', 'vendor.name').
+    An answer with no such objects is returned unchanged."""
+    if not isinstance(vr, dict):
+        return vr
+    boxes = {}
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            if 'value' in node and any(k in node for k in _BOX_KEYS):
+                box = {k: node[k] for k in _BOX_KEYS if node.get(k)}
+                if box and path:
+                    boxes[path] = box
+                return walk(node['value'], path)
+            return {k: walk(v, f"{path}.{k}" if path else str(k)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v, f"{path}[{i}]") for i, v in enumerate(node)]
+        return node
+
+    try:
+        out = walk(vr, '')
+    except Exception:
+        return vr
+    # Boxes delivered beside a plain value ("total_bounding_box": [...]).
+    for k in list(out.keys()):
+        for suf in ('_bounding_box', '_bounding_region'):
+            if k.endswith(suf) and out.get(k):
+                boxes.setdefault(k[:-len(suf)], {})[suf[1:]] = out[k]
+    if boxes:
+        prior = out.get('_boxes') if isinstance(out.get('_boxes'), dict) else {}
+        out['_boxes'] = {**prior, **boxes}
+    return out
+
+
 def _call_veryfi(item):
     """OCR a staged item via Veryfi's URL endpoint.
 
@@ -1225,10 +1271,18 @@ def _call_veryfi(item):
             if vr is None:
                 # 'financial' and 'other' both OCR via the documents endpoint;
                 # 'other' simply won't trust the financial fields (next step).
-                vr = vc.process_document_url(
+                # Position data (2026-12-04): ask where each field sits on
+                # the page so the review pop-up can jump to vendor / amount
+                # / date. Fail-open: the retry drops it, and the answer is
+                # put back into its plain shape (flatten_boxes) so nothing
+                # downstream sees a different response.
+                _extra = ({"bounding_boxes": True}
+                          if attempt == 1 and veryfi_boxes_enabled() else {})
+                vr = flatten_boxes(vc.process_document_url(
                     file_url=link,
                     delete_after_processing=True,
-                )
+                    **_extra,
+                ))
 
             # ── Step 3: for non-financial docs, drop the receipt model's
             # fabricated vendor/total so an ID isn't a "$12 invoice". Keep

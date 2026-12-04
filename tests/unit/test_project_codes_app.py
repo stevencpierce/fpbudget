@@ -142,7 +142,9 @@ def test_award_numbers_oldest_first(ctx):
         db.session.add(TransactionSplit(transaction_id=split_parent, budget_line_id=lid,
                                         project_id=pid, amount=9600))
         db.session.commit()
-        uncoded = _txn(pid, "2026-09-20", 50)
+        # A QuickBooks charge is numbered when it is coded; a hand-typed or
+        # cash expense is numbered when it is made (2026-12-04).
+        uncoded = _txn(pid, "2026-09-20", 50, source="qbo")
         not_proj = _txn(pid, "2026-09-21", 70, budget_line_id=lid, not_project_expense=True)
         backup = _txn(pid, "2026-09-22", 6400, budget_line_id=lid, backup_of_txn_id=early)
         # An Estimate never numbers, whatever is coded.

@@ -49,6 +49,7 @@
   </div>
 
   <div class="rr-binder" id="rr-binder" hidden aria-live="polite"></div>
+  <div class="rr-binder" id="rr-rename" hidden aria-live="polite"></div>
 
   <div class="rr-bar">
     <a class="rr-chip{{ ' on' if by == 'number' }}" href="{{ url_for('receipt_register', pid=project.id, show=show) }}">By number</a>
@@ -95,7 +96,7 @@
     {% if rows %}<tfoot><tr><td colspan="3"><b>{{ rows | length }} charge{{ '' if rows | length == 1 else 's' }}</b></td><td class="num"><b>{{ '{:,.2f}'.format(total) }}</b></td><td colspan="3"></td></tr></tfoot>{% endif %}
   </table>
   </div>
-  <p class="rr-muted" style="font-size:.78rem;margin-top:10px">A number is never reused or changed. Files keep their current names until wrap; the name after the arrow is what each backup will be called then.</p>
+  <p class="rr-muted" style="font-size:.78rem;margin-top:10px">A number is never reused or changed. Files keep their current names until someone renames them at wrap; the name after the arrow is what each backup will be called then. File names carry no dashes.</p>
 </div>
 {% endblock %}
 
@@ -141,6 +142,56 @@
       .then(function (r) { return r.json(); }).then(show).catch(function () { btn.disabled = false; });
   });
   poll();
+
+  // Rename the backups to their wrap names (owner, at wrap; undoable).
+  var rbox = document.getElementById('rr-rename'), rtimer = null, isOwner = {{ 'true' if is_owner else 'false' }};
+  function post(body) {
+    return fetch(base + 'rename', { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(function (r) { return r.json(); });
+  }
+  function rshow(j) {
+    clearTimeout(rtimer);
+    var job = j.job, running = job && (job.status === 'queued' || job.status === 'running');
+    if (!running && !j.waiting && !job) { rbox.hidden = true; return; }
+    rbox.hidden = false;
+    var h = '';
+    if (running) {
+      var pr = job.progress || {}, pct = pr.total ? Math.round(100 * (pr.done || 0) / pr.total) : 3;
+      h = '<b>' + (job.undo_of ? 'Putting the old file names back' : 'Renaming the backups') + '</b> ' + (pr.done || 0) + ' of ' + (pr.total || 0) +
+        '<div class="rr-prog"><i style="width:' + pct + '%"></i></div><span class="rr-muted">This runs in the background. You can leave this page.</span>';
+      rtimer = setTimeout(rpoll, 3000);
+    } else {
+      if (j.waiting) {
+        h += '<b>' + j.waiting + ' backup file' + (j.waiting === 1 ? '' : 's') + ' still ' + (j.waiting === 1 ? 'has its' : 'have their') + ' old name.</b> ' +
+          '<span class="rr-muted">At wrap each is renamed to its number, date, vendor and total, with no dashes or special characters. For example: ' +
+          (j.sample || []).slice(0, 2).map(function (x) { return FP.esc(x.old) + ' → ' + FP.esc(x.new); }).join('; ') + '</span>' +
+          (isOwner ? '<div style="margin-top:8px"><button type="button" class="pay-btn" id="rr-rename-go">Rename ' + j.waiting + ' backup file' + (j.waiting === 1 ? '' : 's') + '</button></div>' : '');
+      }
+      if (job && job.status === 'done' && job.renamed) {
+        h += '<div style="margin-top:' + (j.waiting ? 8 : 0) + 'px">' + (job.undo_of ? 'Old names put back on ' : 'Last rename: ') + job.renamed + ' file(s)' +
+          ((job.failed || []).length ? ', ' + job.failed.length + ' could not be renamed (' + FP.esc(job.failed[0].error || '') + ')' : '') + '.' +
+          (isOwner && !job.undo_of ? ' <a href="#" id="rr-rename-undo">Put the old names back</a>' : '') + '</div>';
+      } else if (job && job.status === 'failed') {
+        h += '<div>The rename stopped: ' + FP.esc(job.error || '') + '</div>';
+      }
+    }
+    rbox.innerHTML = h;
+    var go = document.getElementById('rr-rename-go'), un = document.getElementById('rr-rename-undo');
+    if (go) go.onclick = function () {
+      if (!confirm('Rename ' + j.waiting + ' backup file(s) in Dropbox to their wrap names? You can put the old names back afterwards.')) return;
+      go.disabled = true; post({}).then(rshow);
+    };
+    if (un) un.onclick = function (e) {
+      e.preventDefault();
+      if (!confirm('Put the old file names back on ' + job.renamed + ' file(s)?')) return;
+      post({ undo: job.id }).then(rshow);
+    };
+  }
+  function rpoll() {
+    fetch(base + 'rename.json', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(rshow)
+      .catch(function () { rtimer = setTimeout(rpoll, 6000); });
+  }
+  rpoll();
 })();
 </script>
 {% endblock %}

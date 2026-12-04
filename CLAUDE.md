@@ -279,9 +279,26 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   coded charge (`register_rows`), by number or by budget line (`by_line`),
   Excel (`register_sheets`), PDF binder (background job: register index +
   every backup stamped with its number, parts of 150 pages filed under
-  `01_ADMIN/WRAP BOOK/RECEIPT BINDER`). The wrap file name
-  (`wrap_name`: `{number}-{letter}_{yymmdd}_{vendor}_{total}`) is only
-  SHOWN — no file is renamed until the owner confirms the letter style.
+  `01_ADMIN/WRAP BOOK/RECEIPT BINDER`).
+- File and folder names carry NO dashes or special characters (Steven,
+  2026-12-04; dashes cause trouble on some drives). On screen a number
+  stays `CL-313-0147-A`; in a name it is `project_codes.file_number` →
+  `CL313_0147A`, a code is `file_safe_code` → `CL313`
+  (`award_folder_name` → `CL313_CLIBURN 26`). The wrap file name is
+  `receipt_register.wrap_name`: `CL313_0147A_250601_Uber_23.10.pdf`.
+  Backups are renamed only when the owner clicks "Rename backups" on the
+  register (`backup_rename` job: Dropbox move in place + the row, logged;
+  `{undo: <job id>}` puts the old names back) — never automatically.
+- Numbering at creation (2026-12-04): a hand-typed or cash expense
+  (`source='manual_entry'`, an activated `doc_upload`) is numbered when it
+  is made; a QuickBooks charge when it is coded (`_ELIGIBLE_SQL`).
+- Scanner position data (2026-12-04): `fp_analyzer._call_veryfi` asks for
+  `bounding_boxes` (off with `VERYFI_BOUNDING_BOXES=0`; the retry drops
+  it) and `flatten_boxes` puts the answer back into its plain shape with
+  the boxes under `veryfi_data['_boxes']` — every reader of the scanner
+  answer sees the same shape as before. `routes.receipts._boxes` reads
+  them for the pop-up's 1 / 2 / 3 keys. NOT yet seen against a live scan:
+  the response shape was not verifiable from the build session.
 - Long jobs = `jobs.py` + `background_job` (Alembic 0035 + essential pass):
   `@jobs.handler(kind)`, `jobs.start`, `jobs.beat` (heartbeat + progress,
   raises `Cancelled`), `jobs.ensure_running` (a stale job is resumed by

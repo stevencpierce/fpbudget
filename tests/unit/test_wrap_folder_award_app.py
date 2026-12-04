@@ -1,7 +1,7 @@
 """Folder renamed to code + shorthand at Award — NEW projects only
 (Cliburn 2025 wrap, 2026-12-04), end to end on sqlite with a fake Dropbox.
 
-  1. project_codes.award_folder_name / folder_shorthand: "CL-313_CLIBURN 26"
+  1. project_codes.award_folder_name / folder_shorthand: "CL313_CLIBURN 26"
   2. Award on Project setup renames a flagged project's folder (the
      person's shorthand), clears the flag, and stored paths follow
   3. an older project (no flag) is Awarded without touching its folder
@@ -107,8 +107,8 @@ def _award(c, pid, initials, **extra):
 
 def test_name_rule():
     assert pc.folder_shorthand("Cliburn 26") == "CLIBURN 26"
-    assert pc.award_folder_name("CL-313", "Van Cliburn: 26 / W?") == "CL-313_VAN CLIBURN 26 W"
-    assert pc.award_folder_name("CL-313", "") == "CL-313"
+    assert pc.award_folder_name("CL-313", "Van Cliburn: 26 / W?") == "CL313_VAN CLIBURN 26 W"
+    assert pc.award_folder_name("CL-313", "") == "CL313"
     assert pc.award_folder_name(None, "x") is None
 
 
@@ -119,9 +119,9 @@ def test_award_renames_new_project_folder(ctx):
     with ctx["app"].app_context():
         p = db.session.get(ProjectSheet, S["new"])
         assert p.project_code == f"QF-{S['new']}"
-        assert p.dropbox_folder == f"QF-{S['new']}_CLIBURN 26"
+        assert p.dropbox_folder == f"QF{S['new']}_CLIBURN 26"
         assert not p.folder_at_award and p.dropbox_root is None
-    assert len(MOVES) == 1 and MOVES[0][1].endswith(f"/QF-{S['new']}_CLIBURN 26")
+    assert len(MOVES) == 1 and MOVES[0][1].endswith(f"/QF{S['new']}_CLIBURN 26")
 
 
 def test_award_leaves_older_project_folder(ctx):
@@ -145,7 +145,7 @@ def test_automatic_award_renames_after_request(ctx):
         fpapp._award_folder_after_request("resp")
         p = db.session.get(ProjectSheet, S["auto"])
         assert p.project_code == f"QH-{S['auto']}"
-        assert p.dropbox_folder == f"QH-{S['auto']}_AUTO SHOW" and not p.folder_at_award
+        assert p.dropbox_folder == f"QH{S['auto']}_AUTO SHOW" and not p.folder_at_award
     assert len(MOVES) == 1
 
 
@@ -168,4 +168,4 @@ def test_failed_move_keeps_flag_and_setup_offers_retry(ctx):
     assert r.status_code in (302, 303)
     with ctx["app"].app_context():
         p = db.session.get(ProjectSheet, S["flaky"])
-        assert p.dropbox_folder == f"QJ-{S['flaky']}_FLAKY" and not p.folder_at_award
+        assert p.dropbox_folder == f"QJ{S['flaky']}_FLAKY" and not p.folder_at_award

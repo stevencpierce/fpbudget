@@ -112,6 +112,14 @@
   </div>
   {% endif %}
 
+  {% if rename_waiting %}
+  <div class="explain">
+    <b>{{ rename_waiting }} backup file{{ '' if rename_waiting == 1 else 's' }} still {{ 'has its' if rename_waiting == 1 else 'have their' }} old name.</b>
+    Rename them to number, date, vendor and total before you wrap:
+    <a href="{{ url_for('receipt_register', pid=project.id) }}">open the receipt register</a>.
+  </div>
+  {% endif %}
+
   <div class="actions">
     <a class="btn btn-book" href="{{ url_for('project_wrap_book_pdf', pid=project.id) }}">📕 Download Wrap Book (PDF)</a>
     <a class="btn btn-book" href="{{ url_for('receipt_register', pid=project.id) }}">Receipt register</a>

@@ -142,7 +142,8 @@ def test_rows_numbers_levels_and_lines(ctx):
         assert [r["seq"] for r in rows] == sorted(r["seq"] for r in rows)
         a = by[S["a"]]
         assert [x["label"] for x in a["backups"]] == [a["number"] + "-A", a["number"] + "-B"]
-        assert a["backups"][0]["wrap_name"] == f"{a['number']}-A_250601_Uber_23.10.png"
+        assert a["backups"][0]["wrap_name"] == f"RG{S['pid']}_{a['seq']:04d}A_250601_Uber_23.10.png"
+        assert "-" not in a["backups"][0]["wrap_name"]
         assert by[S["b"]]["backups"][0]["wrap_name"].endswith("_250602_Hotel Grand Inn_410.00.pdf")
         assert (a["level"], by[S["c"]]["level"], by[S["r"]]["level"], by[S["w"]]["level"]) == \
             ("green", "red", "yellow", "green")
@@ -200,6 +201,84 @@ def test_binder_job(ctx):
         assert r.status_code == 200 and r.data[:4] == b"%PDF"
         pages += len(PdfReader(io.BytesIO(r.data)).pages)
     assert pages >= 4                                   # index page(s) + 3 backups
+
+
+def test_rename_backups_and_undo(ctx):
+    from types import SimpleNamespace as NS
+    moves = []
+
+    class Dbx:
+        def files_move_v2(self, src, dest, autorename=False):
+            moves.append((src, dest))
+            return NS(metadata=NS(path_display=dest))
+    c = ctx["client"]
+    with ctx["app"].app_context():
+        d = DocUpload.query.filter_by(original_filename="250601_Uber_23.10.png").first()
+        d.filed_dropbox_path, d.filed_filename = "/Show/RECEIPTS/250601_Uber_23.10.png", "250601_Uber_23.10.png"
+        db.session.commit()
+        did = d.id
+    saved = fpapp._dbx_client
+    fpapp._dbx_client = lambda: Dbx()
+    ctx["app"].config["JOBS_SYNC"] = True
+    base = f"/projects/{S['pid']}/receipt-register/rename"
+    try:
+        j = c.get(base + ".json").get_json()
+        assert j["waiting"] == 1 and "-" not in j["sample"][0]["new"]      # unfiled backups are left out
+        new = j["sample"][0]["new"]
+        j = c.post(base, json={}, headers={"X-CSRFToken": "t"}).get_json()
+        assert j["job"]["status"] == "done" and j["job"]["renamed"] == 1, j
+        assert moves == [("/Show/RECEIPTS/250601_Uber_23.10.png", "/Show/RECEIPTS/" + new)]
+        with ctx["app"].app_context():
+            d = db.session.get(DocUpload, did)
+            assert d.filed_filename == new and d.filed_dropbox_path.endswith("/" + new)
+        assert c.get(base + ".json").get_json()["waiting"] == 0
+        j = c.post(base, json={"undo": j["job"]["id"]}, headers={"X-CSRFToken": "t"}).get_json()
+        assert j["job"]["status"] == "done" and j["job"]["undo_of"]
+        with ctx["app"].app_context():
+            assert db.session.get(DocUpload, did).filed_filename == "250601_Uber_23.10.png"
+    finally:
+        fpapp._dbx_client = saved
+        ctx["app"].config["JOBS_SYNC"] = False
+
+
+def test_manual_expense_is_numbered_at_creation(ctx):
+    with ctx["app"].app_context():
+        t = _txn(S["pid"], "Cash tip", 20, 9, source="manual_entry", activated_at=datetime.utcnow())
+        db.session.commit()
+        db.session.refresh(t)
+        assert t.ref_seq and t.ref_project_id == S["pid"]          # no line yet, numbered anyway
+        q = _txn(S["pid"], "Pool charge", 30, 9)                    # QuickBooks, uncoded: no number
+        db.session.commit()
+        db.session.refresh(q)
+        assert q.ref_seq is None
+        db.session.delete(t)
+        db.session.delete(q)
+        db.session.commit()
+
+
+def test_file_numbers_carry_no_dash():
+    import project_codes as pc
+    assert pc.file_number("CL-313-0147-A") == "CL313_0147A"
+    assert pc.file_number("CL-313-0147") == "CL313_0147"
+    assert pc.file_number("GH-2609-0012-AA") == "GH2609_0012AA"
+    assert pc.award_folder_name("CL-313", "Cliburn 26") == "CL313_CLIBURN 26"
+
+
+def test_scanner_boxes_are_kept_aside():
+    import fp_analyzer as fa
+    plain = {"total": 12.5, "vendor": {"name": "Uber"}}
+    assert fa.flatten_boxes(dict(plain)) == plain
+    vr = fa.flatten_boxes({"total": {"value": 12.5, "bounding_box": [0, 0.1, 0.2, 0.3, 0.25]},
+                           "date": {"value": "2025-06-01", "bounding_region": [0.1, 0.1, 0.4, 0.1, 0.4, 0.15, 0.1, 0.15]},
+                           "vendor": {"name": {"value": "Uber", "bounding_box": [0, 0.2, 0.05, 0.6, 0.1]}},
+                           "line_items": [{"total": {"value": 5, "bounding_box": [0, 0, 0, 1, 1]}}]})
+    assert vr["total"] == 12.5 and vr["date"] == "2025-06-01" and vr["vendor"]["name"] == "Uber"
+    assert vr["line_items"][0]["total"] == 5
+    import json
+    from types import SimpleNamespace as NS
+    b = rc._boxes(NS(veryfi_data=json.dumps(vr)))
+    assert set(b) == {"vendor", "amount", "date"} and b["amount"]["page"] == 1
+    assert abs(b["amount"]["w"] - 0.2) < 1e-6
 
 
 def test_wrap_blocked_until_backup_or_reason(ctx):

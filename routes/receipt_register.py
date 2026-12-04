@@ -18,10 +18,17 @@ backup_label), paid with (actuals.funding_account), amounts
 since the last flush (assign_ref_numbers / assign_backup_indexes) — numbers
 are never reused or renumbered.
 
-The wrap file name ({number}-{index}_{date}_{vendor}_{total}) is SHOWN
-here; the files themselves are renamed only at wrap, and only once the
-owner has confirmed the index letter style (not built yet — see
-wrap_name).
+  GET  /projects/<pid>/receipt-register/rename.json   how many backups
+                                                   still carry their old
+                                                   file name + the job
+  POST /projects/<pid>/receipt-register/rename     rename them (background
+                                                   job); {undo: <job id>}
+                                                   puts the old names back
+
+The wrap file name (wrap_name: CL313_0147A_250601_Uber_23.10.pdf — no
+dashes, no special characters) is shown on the register. The files are
+renamed only when a person clicks "Rename backups" at wrap: Dropbox move
+in place + the document row, logged, and undoable as a whole.
 
 Module pattern: routes/__init__.py (plain @app.route on the same app,
 imported at the bottom of app.py).
@@ -57,16 +64,18 @@ def _line_label(ln):
 
 
 def _clean(s, n=40):
-    s = re.sub(r'[^A-Za-z0-9 &\-]+', ' ', s or '')
+    """Letters, digits and single spaces only — safe on every drive."""
+    s = re.sub(r'[^A-Za-z0-9 ]+', ' ', s or '')
     return re.sub(r'\s+', ' ', s).strip()[:n].strip() or 'Unknown'
 
 
 def wrap_name(label, txn_date, vendor, amount, filename):
-    """The backup's file name at wrap: CL-313-0147-A_250601_Uber_23.10.pdf.
-    Shown on the register; nothing is renamed before wrap."""
-    ext = (os.path.splitext(filename or '')[1] or '').lower()
+    """The backup's file name at wrap: CL313_0147A_250601_Uber_23.10.pdf —
+    no dashes or special characters (project_codes.file_number). The
+    number on screen stays CL-313-0147-A."""
+    ext = re.sub(r'[^a-z0-9.]', '', (os.path.splitext(filename or '')[1] or '').lower())
     d = (txn_date or '')[:10].replace('-', '')[2:] or 'nodate'
-    return f"{label}_{d}_{_clean(vendor)}_{abs(float(amount or 0)):.2f}{ext}"
+    return f"{pc.file_number(label)}_{d}_{_clean(vendor)}_{abs(float(amount or 0)):.2f}{ext}"
 
 
 def register_rows(pid):
@@ -181,7 +190,7 @@ def _counts(rows):
 
 
 def _stem(p):
-    return p.project_code or f"project-{p.id}"
+    return pc.file_safe_code(p.project_code) or f"project{p.id}"
 
 
 # ── screens ──────────────────────────────────────────────────────────────
@@ -200,7 +209,8 @@ def receipt_register(pid):
     return render_template("receipt_register.html", project=p, rows=shown, by=by, show=show,
                            groups=by_line(shown) if by == 'line' else [], counts=counts,
                            total=round(sum(r["amount"] for r in shown), 2),
-                           can_edit=core._user_project_role(pid) in ('owner', 'editor'))
+                           can_edit=core._user_project_role(pid) in ('owner', 'editor'),
+                           is_owner=core._user_project_role(pid) == 'owner')
 
 
 @app.route("/projects/<int:pid>/receipt-register.json")
@@ -240,7 +250,7 @@ def receipt_register_xlsx(pid):
     rows = register_rows(pid)
     db.session.commit()
     body = lx.ledger_xlsx(register_sheets(rows))
-    name = f"{_stem(p)}_receipt-register_{datetime.utcnow().strftime('%Y-%m-%d')}.xlsx"
+    name = f"{_stem(p)}_receipt_register_{datetime.utcnow().strftime('%Y%m%d')}.xlsx"
     return Response(body, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
@@ -350,7 +360,7 @@ def _run_binder(job):
     def flush(w, first, last):
         buf = io.BytesIO()
         w.write(buf)
-        name = f"{_stem(p)}_receipt-binder_{stamp}_part-{len(parts) + 1:02d}.pdf"
+        name = f"{_stem(p)}_receipt_binder_{stamp.replace('-', '')}_part{len(parts) + 1:02d}.pdf"
         where = _store_part(p, job.id, name, buf.getvalue())
         parts.append({"name": name, "pages": len(w.pages), "first": first, "last": last, **where})
 
@@ -450,3 +460,137 @@ def receipt_register_binder_part(pid, jid, n):
     if x.get('local') and os.path.exists(x['local']):
         return send_file(x['local'], mimetype='application/pdf', as_attachment=True, download_name=x["name"])
     return jsonify({"error": "This file is no longer on the server. Build the binder again."}), 404
+
+
+# ── renaming the backups at wrap (background job) ────────────────────────
+
+RENAME_KIND = 'backup_rename'
+
+
+def rename_plan(pid, rows=None):
+    """[{doc_id, label, old, new}] — filed backups whose file name is not
+    yet the wrap name. A document that backs several charges takes the
+    first charge's number. Unfiled documents are left out."""
+    rows = rows if rows is not None else register_rows(pid)
+    ids = {b["doc_id"] for r in rows for b in r["backups"]}
+    docs = {d.id: d for d in DocUpload.query.filter(DocUpload.id.in_(ids)).all()} if ids else {}
+    plan, seen = [], set()
+    for r in rows:
+        for b in r["backups"]:
+            d = docs.get(b["doc_id"])
+            if d is None or d.id in seen or not b["wrap_name"] or not d.filed_dropbox_path:
+                continue
+            seen.add(d.id)
+            old = os.path.basename(d.filed_dropbox_path)
+            if old != b["wrap_name"]:
+                plan.append({"doc_id": d.id, "label": b["label"], "old": old, "new": b["wrap_name"]})
+    return plan
+
+
+def _move_doc(d, new_name):
+    """Rename one filed document in place; returns the name Dropbox gave."""
+    old_path = d.filed_dropbox_path
+    parent = os.path.dirname(old_path) or ''
+    res = core._dbx_client().files_move_v2(old_path, f"{parent}/{new_name}", autorename=True)
+    final = getattr(getattr(res, 'metadata', None), 'path_display', None) or f"{parent}/{new_name}"
+    d.filed_filename, d.filed_dropbox_path = os.path.basename(final), final
+    return d.filed_filename
+
+
+@jobs.handler(RENAME_KIND)
+def _run_rename(job):
+    prm = jobs.params(job)
+    pid = int(prm['pid'])
+    p = db.session.get(ProjectSheet, pid)
+    res = jobs.result(job)
+    done = res.setdefault('renamed', [])
+    failed = res.setdefault('failed', [])
+    skip = {x["doc_id"] for x in done} | {x["doc_id"] for x in failed}
+    undo_of = prm.get('undo_job')
+    if undo_of:
+        src = db.session.get(BackgroundJob, int(undo_of))
+        todo = [{"doc_id": x["doc_id"], "label": x.get("label"), "old": x["new"], "new": x["old"]}
+                for x in (jobs.result(src).get('renamed') or [])] if src is not None else []
+    else:
+        todo = rename_plan(pid)
+        db.session.commit()
+    todo = [x for x in todo if x["doc_id"] not in skip]
+    job = db.session.get(BackgroundJob, job.id)
+    prog = jobs.progress(job) or {}
+    prog.update(phase='renaming', total=len(todo) + len(skip), done=len(skip))
+    jobs.beat(job, progress=prog, result=res)
+    for x in todo:
+        d = db.session.get(DocUpload, x["doc_id"])
+        try:
+            if d is None or not d.filed_dropbox_path:
+                raise ValueError('not filed in Dropbox')
+            if undo_of and os.path.basename(d.filed_dropbox_path) != x["old"]:
+                raise ValueError('renamed again since')
+            name = _move_doc(d, x["new"])
+            db.session.commit()
+            done.append({"doc_id": x["doc_id"], "label": x.get("label"), "old": x["old"], "new": name})
+        except Exception as ex:
+            db.session.rollback()
+            failed.append({"doc_id": x["doc_id"], "label": x.get("label"), "old": x["old"],
+                           "error": f"{type(ex).__name__}: {ex}"[:200]})
+            log.warning("[backup rename] doc %s failed: %s", x["doc_id"], ex)
+        job = db.session.get(BackgroundJob, job.id)
+        prog.update(done=len(done) + len(failed), last=x.get("label") or x["new"])
+        jobs.beat(job, progress=prog, result=res)
+    prog.update(phase='done')
+    jobs.beat(job, progress=prog, result=res)
+    try:
+        what = 'old file names put back on' if undo_of else 'renamed for wrap:'
+        _log_activity(action='update', entity_type='project', entity_id=pid, entity_label=p.name,
+                      project_id=pid,
+                      before={'files': [{"doc_id": x["doc_id"], "name": x["old"]} for x in done][:500]},
+                      after={'job_id': job.id, 'undo_of': undo_of, 'renamed': len(done), 'failed': len(failed),
+                             'files': [{"doc_id": x["doc_id"], "name": x["new"]} for x in done][:500]},
+                      note=f'Backup files {what} {len(done)} file(s)'
+                           + (f', {len(failed)} could not be renamed' if failed else ''))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _rename_json(pid, with_plan=True):
+    job = jobs.latest(RENAME_KIND, pid)
+    out = {"job": None, "waiting": None, "sample": []}
+    if job is not None:
+        jobs.ensure_running(job)
+        res = jobs.result(job)
+        out["job"] = {**jobs.job_json(job), "undo_of": jobs.params(job).get('undo_job'),
+                      "renamed": len(res.get('renamed') or []), "failed": (res.get('failed') or [])[:50]}
+    if with_plan and not (job is not None and job.status in ('queued', 'running')):
+        plan = rename_plan(pid)
+        db.session.commit()
+        out["waiting"], out["sample"] = len(plan), plan[:5]
+    return out
+
+
+@app.route("/projects/<int:pid>/receipt-register/rename.json")
+@login_required
+def receipt_register_rename_status(pid):
+    _require_project_role(pid, 'viewer')
+    ProjectSheet.query.get_or_404(pid)
+    return jsonify(_rename_json(pid))
+
+
+@app.route("/projects/<int:pid>/receipt-register/rename", methods=["POST"])
+@login_required
+def receipt_register_rename_start(pid):
+    _require_project_role(pid, 'owner')
+    ProjectSheet.query.get_or_404(pid)
+    body = request.get_json(silent=True) or {}
+    running = jobs.active(RENAME_KIND, pid)
+    if running is not None:
+        jobs.ensure_running(running)
+        return jsonify(_rename_json(pid, with_plan=False))
+    prm = {'pid': pid}
+    if body.get('undo'):
+        src = BackgroundJob.query.filter_by(id=int(body['undo']), kind=RENAME_KIND, project_id=pid).first_or_404()
+        if jobs.params(src).get('undo_job') or not (jobs.result(src).get('renamed') or []):
+            return jsonify({"error": "There is nothing to put back from that rename."}), 409
+        prm['undo_job'] = src.id
+    jobs.start(RENAME_KIND, pid, prm, user_id=current_user.id)
+    return jsonify(_rename_json(pid, with_plan=False))

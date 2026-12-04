@@ -162,7 +162,7 @@ class ProjectSheet(db.Model):
     awarded_at      = db.Column(db.DateTime, nullable=True)
     ref_seq_last    = db.Column(db.Integer, nullable=True)
     # A project created from 2026-12-04 on: at Award its Dropbox folder is
-    # renamed to code + shorthand ("CL-313_CLIBURN 26") — app.
+    # renamed to code + shorthand ("CL313_CLIBURN 26") — app.
     # _rename_folder_at_award. NULL = an older project, never renamed.
     # Cleared once renamed (alembic 0033 + the essential pass).
     folder_at_award = db.Column(db.Boolean, nullable=True)

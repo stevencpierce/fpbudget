@@ -75,7 +75,7 @@
         {% endif %}
       </div>
       {% if project.folder_at_award %}
-      <p class="ps-note">At Award the Dropbox folder is renamed to code + shorthand, e.g. <b>{{ suggested_code or 'CL-313' }}_{{ folder_short }}</b>. Every stored document path follows.</p>
+      <p class="ps-note">At Award the Dropbox folder is renamed to code + shorthand, e.g. <b>{{ (suggested_code or 'CL-313') | replace('-', '') }}_{{ folder_short }}</b>. Every stored document path follows.</p>
       {% endif %}
       <p class="ps-note" id="ps-preview">
         {% if suggested_code %}Will be <b class="ps-code">{{ suggested_code }}</b>{% endif %}{% if to_number %} · {{ to_number }} coded expense{{ '' if to_number == 1 else 's' }} will be numbered, oldest first{% endif %}.

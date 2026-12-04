@@ -227,11 +227,34 @@ def folder_shorthand(text):
 
 
 def award_folder_name(code, shorthand):
-    """"CL-313_CLIBURN 26" — the ONE rule for an awarded folder's name."""
+    """"CL313_CLIBURN 26" — the ONE rule for an awarded folder's name. No
+    dash (Steven, 2026-12-04: dashes cause trouble on some drives); the
+    code on screen stays CL-313."""
     short = folder_shorthand(shorthand)
     if not code:
         return None
+    code = file_safe_code(code)
     return f"{code}_{short}" if short else code
+
+
+def file_safe_code(code):
+    """'CL-313' → 'CL313': the project code as it appears in file and
+    folder names (letters and digits only)."""
+    return re.sub(r'[^A-Za-z0-9]+', '', code or '')
+
+
+def file_number(label):
+    """A charge or backup number as it appears in a FILE name — no dashes:
+    'CL-313-0147-A' → 'CL313_0147A', 'CL-313-0147' → 'CL313_0147'. The
+    number on screen keeps its dashes. None for no label."""
+    if not label:
+        return None
+    parts = [x for x in str(label).split('-') if x]
+    letter = parts.pop() if len(parts) > 2 and parts[-1].isalpha() and parts[-2].isdigit() else ''
+    if len(parts) < 2 or not parts[-1].isdigit():
+        return re.sub(r'[^A-Za-z0-9]+', '', str(label))
+    seq = parts.pop()
+    return f"{''.join(parts)}_{seq}{letter}"
 
 
 def change_code(p, code):
@@ -345,6 +368,8 @@ SELECT t.id FROM "transaction" t
    AND COALESCE(t.claim_conflict, :f) = :f
    AND (t.source IS NULL OR t.source <> 'doc_upload' OR t.activated_at IS NOT NULL)
    AND (t.budget_line_id IS NOT NULL OR t.account_code IS NOT NULL
+        OR t.source = 'manual_entry'
+        OR (t.source = 'doc_upload' AND t.activated_at IS NOT NULL)
         OR EXISTS (SELECT 1 FROM transaction_split s WHERE s.transaction_id = t.id)
         OR EXISTS (SELECT 1 FROM "transaction" c WHERE c.parent_transaction_id = t.id))
  ORDER BY t.txn_date, t.id

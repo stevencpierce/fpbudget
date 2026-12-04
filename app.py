@@ -5266,7 +5266,7 @@ def _stamped_dest(root, p):
 
 def _rename_folder_at_award(p, shorthand=None):
     """At Award, a NEW project's folder takes its code + shorthand —
-    "CL-313_CLIBURN 26" (Steven, Cliburn 2025 wrap, 2026-12-04). Only when
+    "CL313_CLIBURN 26" (Steven, Cliburn 2025 wrap, 2026-12-04). Only when
     `folder_at_award` is set (projects created from then on); an older
     project's folder is never renamed. Goes through _move_project_folder,
     so every stored path follows. Does NOT commit. Returns the move result,
@@ -6062,6 +6062,13 @@ def project_wrap_review(pid):
     except Exception:
         db.session.rollback()
         data["backup_counts"] = {'red': 0, 'yellow': 0}
+    try:
+        from routes.receipt_register import rename_plan
+        data["rename_waiting"] = len(rename_plan(pid))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        data["rename_waiting"] = 0
     return render_template("wrap_review.html", **data)
 
 
