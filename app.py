@@ -2021,6 +2021,30 @@ def _amounts_in_name(nm):
     return out
 
 
+_NAME_ISO_DATE_RE = re.compile(r'(?<!\d)(20\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)')
+_NAME_LEAD_DATE_RE = re.compile(r'^(20\d{2}|\d{2})(\d{2})(\d{2})(?=[ _\-.]|$)')
+
+
+def _date_in_name(nm):
+    """A date typed into a filename, or None: 2025-06-12 / 2025_06_12 /
+    2025.06.12 anywhere, or a leading YYYYMMDD / YYMMDD token
+    ("250612_Uber_23.10.pdf" — the FP office habit). Only real calendar
+    dates from 2000-2099; anything else is left to the OCR."""
+    from datetime import date as _d
+    base = os.path.basename(nm or '')
+    for rx in (_NAME_ISO_DATE_RE, _NAME_LEAD_DATE_RE):
+        m = rx.search(base) if rx is _NAME_ISO_DATE_RE else rx.match(base)
+        if not m:
+            continue
+        y, mo, dd = m.groups()
+        y = int(y) if len(y) == 4 else 2000 + int(y)
+        try:
+            return _d(y, int(mo), int(dd))
+        except ValueError:
+            continue
+    return None
+
+
 @app.route("/admin/docs/project/<int:pid>/dup-coding-audit", methods=["GET"])
 @login_required
 def admin_docs_dup_coding_audit(pid):
@@ -32047,7 +32071,12 @@ def docs_inbox_page(pid):
 @login_required
 def mobile_upload():
     projects = _docs_accessible_projects(current_user)
-    return render_template("mobile_upload.html", projects=projects)
+    # ?pid= preselects the project the person came from (Actuals → Upload
+    # receipts); only a project in their list.
+    selected = request.args.get('pid', type=int)
+    if selected not in {p.id for p in projects}:
+        selected = None
+    return render_template("mobile_upload.html", projects=projects, selected_pid=selected)
 
 
 def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=None,
@@ -32262,6 +32291,23 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
             else:
                 fx_note = (f"Foreign receipt ({_ccy}) — auto-conversion unavailable; "
                            f"amount is still {_ccy}, set USD manually")
+
+    # The filename is a prior (Cliburn 2025 wrap, 2026-12-04): a date or
+    # amount someone typed into the name — "2025-06-12_HomeDepot_45.67.jpg",
+    # "250612 Uber 23.10.pdf" — beats the OCR, which misread both on that
+    # project's receipts. The same rule the Dropbox import already used for
+    # amounts (largest amount in the name = the total). A phone photo
+    # (IMG_1234.jpg) carries neither and keeps the OCR.
+    _fn_amts = _amounts_in_name(filename)
+    if _fn_amts:
+        _fn_amt = max(_fn_amts) / 100.0
+        if amount is None or abs(float(amount) - _fn_amt) >= 0.005:
+            logging.info(f"[ingest] amount from filename '{filename}': {_fn_amt} (OCR {amount})")
+            amount = _fn_amt
+    _fn_date = _date_in_name(filename)
+    if _fn_date and _fn_date != doc_date:
+        logging.info(f"[ingest] date from filename '{filename}': {_fn_date} (OCR {doc_date})")
+        doc_date = _fn_date
 
     # Late-stage duplicate re-check. Catches the race where two parallel
     # POSTs for the same file both pass the pre-analysis duplicate query

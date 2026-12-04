@@ -116,6 +116,16 @@
     }
 
     /* ── Queue ── */
+    /* The offline banner had no rule at all, so it always showed (Cliburn
+       wrap, 2026-12-04): hidden unless the browser says it is offline. */
+    .offline-banner { display: none; margin-top: 14px; padding: 10px 12px; gap: 8px;
+      border-radius: 10px; background: rgba(245,158,11,.12); color: #f59e0b; font-size: 13px; }
+    .offline-banner.visible { display: flex; }
+    .upload-summary { display: none; margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+      background: rgba(34,197,94,.12); color: #22c55e; font-size: 14px; }
+    .upload-summary.visible { display: block; }
+    .upload-summary.warn { background: rgba(239,68,68,.12); color: #ef4444; }
+    .upload-summary a { color: inherit; font-weight: 600; }
     .queue { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
     .queue-item {
       background: #161920; border: 1px solid #2a2d36; border-radius: 10px;
@@ -236,7 +246,7 @@
     <div class="field-label">Project</div>
     <select id="projectSelect" class="project-select">
       {% for p in projects %}
-        <option value="{{ p.id }}">{{ p.name }}</option>
+        <option value="{{ p.id }}"{% if p.id == selected_pid %} selected{% endif %}>{{ p.name }}</option>
       {% endfor %}
     </select>
 
@@ -271,6 +281,7 @@
       then come back here and tap <strong>Choose from Library</strong>.
     </div>
 
+    <div class="upload-summary" id="uploadSummary" role="status" aria-live="polite"></div>
     <div class="queue" id="uploadQueue"></div>
     <button class="btn-upload-all" id="btnUploadAll" disabled onclick="uploadAll()">Upload</button>
   {% endif %}
@@ -350,9 +361,12 @@ function idbList() {
 const sel = document.getElementById('projectSelect');
 if (sel) {
   // Restore last-used project from localStorage if it's still in the list.
+  // A link from a project (?pid=, e.g. Actuals → Upload receipts) wins
+  // over the last-used project (Cliburn wrap: uploads went to General
+  // Operations because it was last used).
   try {
     const last = localStorage.getItem(LAST_PROJECT_KEY);
-    if (last && [...sel.options].some(o => o.value === last)) {
+    if (!{{ 'true' if selected_pid else 'false' }} && last && [...sel.options].some(o => o.value === last)) {
       sel.value = last;
     }
   } catch (e) { /* private mode etc. — ignore */ }
@@ -595,7 +609,9 @@ async function addFiles(files) {
     let idbId = null;
     try { idbId = await idbAdd(record); }
     catch (e) { console.warn('IDB add failed — falling back to in-memory only', e); }
-    const item = { idbId, file: f, status: 'pending', retries: 0, thumbUrl: null };
+    // The project is fixed when the file is added, so changing the picker
+    // later (or a restored queue) never sends it somewhere else.
+    const item = { idbId, file: f, status: 'pending', retries: 0, thumbUrl: null, pid };
     buildThumb(item);
     queue.push(item);
   }
@@ -630,6 +646,7 @@ if (dropZone) {
 
 async function uploadOne(item, pid) {
   if (item.status === 'uploading') return;
+  pid = item.pid || pid;
   item.status = 'uploading'; renderQueue();
   if (item.idbId != null) {
     try { await idbUpdate(item.idbId, { status: 'uploading' }); } catch (e) {}
@@ -719,20 +736,73 @@ async function retryEligible() {
   const eligible = queue.filter(i =>
     (i.status === 'pending' || i.status === 'error') && i.status !== 'uploading');
   if (!eligible.length) return;
-  for (const item of eligible) {
-    await uploadOne(item, pid);
-  }
+  await runPool(eligible, pid);
   if (queue.some(i => i.status === 'error')) scheduleRetry();
+  showSummary();
 }
+
+// Three uploads at a time (they used to go one by one). Each upload is
+// still one request, so the server's per-file OCR and filing are unchanged.
+const UPLOAD_CONCURRENCY = 3;
+async function runPool(items, pid) {
+  const todo = items.slice();
+  hideSummary();
+  async function worker() {
+    while (todo.length) { await uploadOne(todo.shift(), pid); }
+  }
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, todo.length) }, worker));
+}
+
+function busy() {
+  return queue.some(i => i.status === 'pending' || i.status === 'uploading' || i.status === 'error');
+}
+
+function hideSummary() {
+  const el = document.getElementById('uploadSummary');
+  if (el) { el.className = 'upload-summary'; el.textContent = ''; }
+}
+
+// One message when the queue has drained: what was filed, what needs a
+// look, and where to see it.
+function showSummary() {
+  const el = document.getElementById('uploadSummary');
+  if (!el || busy()) return;
+  const n = s => queue.filter(i => i.status === s).length;
+  const done = n('done'), review = n('review'), dup = n('duplicate'), failed = n('failed');
+  if (!(done + review + dup + failed)) return;
+  const bits = [];
+  if (done)   bits.push(`${done} filed`);
+  if (review) bits.push(`${review} need review`);
+  if (dup)    bits.push(`${dup} already uploaded`);
+  if (failed) bits.push(`${failed} failed — tap Retry`);
+  const pids = [...new Set(queue.map(i => i.pid).filter(Boolean))];
+  el.textContent = 'Upload finished: ' + bits.join(' · ') + '.';
+  if (pids.length === 1) {
+    const a = document.createElement('a');
+    a.href = `/projects/${pids[0]}/actuals?view=receipts`;
+    a.textContent = ' See them in Actuals → Receipts';
+    el.appendChild(a);
+  }
+  el.className = 'upload-summary visible' + (failed ? ' warn' : '');
+}
+
+// Leaving the page mid-upload used to drop the rest silently. Files stay
+// in this browser's queue and resume when the page is opened again, but
+// warn first.
+window.addEventListener('beforeunload', e => {
+  if (queue.some(i => i.status === 'pending' || i.status === 'uploading')) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 
 async function uploadAll() {
   const pid = sel.value;
   if (!pid) { alert('Pick a project first.'); return; }
   const pending = queue.filter(i => i.status === 'pending');
-  for (const item of pending) {
-    await uploadOne(item, pid);
-  }
+  await runPool(pending, pid);
   if (queue.some(i => i.status === 'error')) scheduleRetry();
+  showSummary();
 }
 
 // Manual retry — resets the auto-retry budget back to 0 so the user gets
@@ -783,6 +853,7 @@ async function restoreQueueFromIdb() {
       retries: rec.retries || 0,
       error: rec.error || null,
       thumbUrl: null,
+      pid: rec.projectId || null,
     };
     buildThumb(item);
     queue.push(item);

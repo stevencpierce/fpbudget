@@ -526,6 +526,10 @@
     <div class="aw-head-right">
       <span class="aw-status" id="aw-syncstatus"><span class="aw-dot off" id="aw-syncdot" aria-hidden="true"></span><span id="aw-synctext">Loading</span></span>
       <button type="button" class="aw-btn" id="aw-syncnow" data-act="sync-now">Sync now</button>
+      {# Cliburn wrap (2026-12-04): there was no way to upload from here;
+         the Upload page opens on THIS project, never the last-used one. #}
+      <a class="aw-btn" id="aw-upload" href="{{ url_for('mobile_upload', pid=project.id) }}"
+         title="Upload receipts and documents to {{ project.name }}">Upload receipts</a>
       <a class="aw-btn" href="{{ url_for('project_ledger_export', pid=project.id, fmt='xlsx') }}"
          title="The cost ledger: one row per expense with its reference number, line, payee and files">Ledger</a>
     </div>
