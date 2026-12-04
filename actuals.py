@@ -1520,6 +1520,47 @@ def release(txn, why='last claim signal removed', has_splits=None):
     return True
 
 
+def release_for_archive(project_id):
+    """Archiving a project (2026-12-04, Cliburn wrap): every QuickBooks row
+    it holds with NO claim signal goes back to the company pool through
+    release() — the ONE rule — so another project (the live Cliburn 313)
+    can claim it. Coded rows (line, section, split) and rows with a receipt
+    stay with the archived project as its history.
+
+    A row whose (qbo_txn_id, qbo_txn_type) also exists elsewhere is a
+    per-project copy left from before the Company ledger migration;
+    releasing it would put the same charge in the pool twice, so it is left
+    for Admin → Maintenance → "Company ledger" and counted as `copies`.
+
+    Returns {'released', 'kept_claimed', 'copies'}. Does not commit."""
+    from models import TransactionSplit
+    pid = int(project_id)
+    rows = (Transaction.query
+            .filter(Transaction.project_id == pid,
+                    Transaction.qbo_txn_id.isnot(None))
+            .all())
+    split_ids = {r[0] for r in db.session.query(TransactionSplit.transaction_id)
+                 .filter(TransactionSplit.transaction_id.in_([t.id for t in rows] or [0]))
+                 .distinct().all()}
+    out = {'released': 0, 'kept_claimed': 0, 'copies': 0}
+    for t in rows:
+        has_splits = t.id in split_ids
+        if is_claimed(t, has_splits):
+            out['kept_claimed'] += 1
+            continue
+        twin = (db.session.query(Transaction.id)
+                .filter(Transaction.qbo_txn_id == t.qbo_txn_id,
+                        Transaction.qbo_txn_type == t.qbo_txn_type,
+                        Transaction.id != t.id)
+                .first())
+        if twin:
+            out['copies'] += 1
+            continue
+        if release(t, why='project archived', has_splits=has_splits):
+            out['released'] += 1
+    return out
+
+
 # ── Coded charges hidden under Not project (2026-11-05) ───────────────────
 # The invariant: a row project P holds with a line, section or split is
 # never under P's Not project. Two legacy marks could put it there — a

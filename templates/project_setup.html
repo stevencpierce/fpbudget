@@ -119,6 +119,28 @@
   {% endif %}
   {% endif %}
   {% endif %}
+  {% if can_edit %}
+  {# Archive (Cliburn wrap, 2026-12-04): reversible, never a delete. Uncoded
+     QuickBooks charges go back to the company pool; coded ones stay here. #}
+  <div class="ps-card" id="ps-archive">
+    {% if project.status == 'archived' %}
+    <h2>Archived</h2>
+    <p class="ps-note">This project is hidden from pickers and the Upload list. Reactivate brings it and its Dropbox folder back.</p>
+    <form method="POST" action="{{ url_for('project_reactivate', pid=project.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="ps-acts"><button type="submit" class="pay-btn">Reactivate</button></div>
+    </form>
+    {% elif project.status != 'wrapped' %}
+    <h2>Archive</h2>
+    <p class="ps-note">Hides the project from pickers and the Upload list and moves its Dropbox folder to _ARCHIVED. QuickBooks charges with no line, section, split or receipt go back to the company pool so another project can claim them; coded charges stay here as history. Nothing is deleted, and Reactivate undoes it.</p>
+    <form method="POST" action="{{ url_for('project_archive', pid=project.id) }}"
+          onsubmit="return confirm('Archive {{ project.name | e }}? Uncoded QuickBooks charges go back to the company pool. You can reactivate it later.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="ps-acts"><button type="submit" class="pay-btn">Archive project</button></div>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 {% endblock %}
 

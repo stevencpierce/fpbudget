@@ -6051,6 +6051,31 @@ def project_wrap(pid):
     return redirect(url_for("dashboard"))
 
 
+def _release_pool_on_archive(pid):
+    """actuals.release_for_archive, fail-open: a release problem must never
+    block the archive itself (the charges simply stay where they were)."""
+    try:
+        from actuals import release_for_archive
+        return release_for_archive(pid)
+    except Exception:
+        logging.exception("[archive] QuickBooks release failed for pid=%s", pid)
+        db.session.rollback()
+        return None
+
+
+def _release_note(rel):
+    if not rel:
+        return ''
+    bits = [f"{rel['released']} uncoded QuickBooks charge"
+            f"{'s' if rel['released'] != 1 else ''} returned to the company pool"]
+    if rel.get('kept_claimed'):
+        bits.append(f"{rel['kept_claimed']} coded or with a receipt kept here")
+    if rel.get('copies'):
+        bits.append(f"{rel['copies']} per-project copies left for Admin → "
+                    f"Maintenance → Company ledger")
+    return ' — ' + '; '.join(bits) + '.'
+
+
 @app.route("/projects/<int:pid>/archive", methods=["POST"])
 @login_required
 def project_archive(pid):
@@ -6066,6 +6091,7 @@ def project_archive(pid):
     if p.dropbox_folder:
         mv = _move_project_folder(p, _stamped_dest(_DBX_ARCHIVE_ROOT, p), why='archive')
     p.status = 'archived'
+    rel = _release_pool_on_archive(pid)
     db.session.commit()
     try:
         _log_activity(action='update', entity_type='project',
@@ -6074,10 +6100,12 @@ def project_archive(pid):
                       before={'status': prior_status, 'dropbox_root': (mv or {}).get('src')},
                       after={'status': 'archived', 'dropbox_root': p.dropbox_root,
                              'dropbox_paths_remapped': (mv or {}).get('remapped'),
-                             'dropbox_move_error': (mv or {}).get('error')},
-                      note=f'Archived project "{p.name}"' + _move_note(mv))
+                             'dropbox_move_error': (mv or {}).get('error'),
+                             'qbo_release': rel},
+                      note=f'Archived project "{p.name}"' + _move_note(mv)
+                           + _release_note(rel))
     except Exception: pass
-    flash(f"Project '{p.name}' archived." + _move_flash(mv), "success")
+    flash(f"Project '{p.name}' archived." + _move_flash(mv) + _release_note(rel), "success")
     return redirect(url_for("dashboard"))
 
 
@@ -6159,6 +6187,7 @@ def projects_bulk_archive():
         if p.dropbox_folder:
             mv = _move_project_folder(p, _stamped_dest(_DBX_ARCHIVE_ROOT, p), why='bulk archive')
         p.status = 'archived'
+        rel = _release_pool_on_archive(pid)
         archived += 1
         db.session.commit()
         try:
@@ -6167,8 +6196,10 @@ def projects_bulk_archive():
                           before={'status': prior_status, 'dropbox_root': (mv or {}).get('src')},
                           after={'status': 'archived', 'dropbox_root': p.dropbox_root,
                                  'dropbox_paths_remapped': (mv or {}).get('remapped'),
-                                 'dropbox_move_error': (mv or {}).get('error')},
-                          note=f'Archived project "{p.name}"' + _move_note(mv))
+                                 'dropbox_move_error': (mv or {}).get('error'),
+                                 'qbo_release': rel},
+                          note=f'Archived project "{p.name}"' + _move_note(mv)
+                               + _release_note(rel))
         except Exception: pass
     db.session.commit()
     flash(f"Archived {archived} project{'s' if archived != 1 else ''}.", "success")
