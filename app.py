@@ -10527,6 +10527,24 @@ def upsert_line(pid, bid):
                     setattr(ln, f, None)
             else:
                 setattr(ln, f, val)
+    # account_name is NOT NULL. A create that sends only account_code (the
+    # API, the AI Agent, any client that doesn't echo the section name) used
+    # to flush NULL here → HTTP 500 (2026-12-17). Same for an update that
+    # blanks it. Fill it with the one rule, budget_calc.default_account_name.
+    if not (ln.account_name or "").strip():
+        from budget_calc import default_account_name as _default_acct_name
+        _sib_name = None
+        if ln.account_code is not None:
+            with db.session.no_autoflush:
+                _sib = (BudgetLine.query
+                        .filter(BudgetLine.budget_id == bid,
+                                BudgetLine.account_code == int(ln.account_code),
+                                BudgetLine.account_name.isnot(None),
+                                BudgetLine.account_name != "")
+                        .order_by(BudgetLine.sort_order, BudgetLine.id)
+                        .first())
+            _sib_name = _sib.account_name if _sib is not None and _sib is not ln else None
+        ln.account_name = _default_acct_name(ln.account_code, _sib_name)
     # Apply the auto-override AFTER the field loop so an explicit
     # sync_omit in the payload still wins.
     _sync_omit_just_set = False

@@ -119,3 +119,23 @@ def test_insert_honors_sent_fields(ctx):
         # Non-labor never carries a fringe, whatever was sent.
         assert ln.is_labor is False and ln.fringe_type == "N"
         assert ln.description == "Parking"
+
+
+def test_create_without_account_name(ctx):
+    """POST /line with only account_code used to 500 on the NOT NULL
+    account_name (2026-12-17, ERR-97BB30D9). It now takes the COA name."""
+    r = _post(ctx["client"], "/line", {"account_code": 1100,
+              "description": "Development Producer B", "is_labor": True,
+              "fringe_type": "L", "quantity": 1, "days": 8, "rate": 900,
+              "rate_type": "flat_day"})
+    assert r.status_code == 200, r.data
+    with ctx["app"].app_context():
+        ln = db.session.get(BudgetLine, r.get_json()["id"])
+        assert ln.account_name == "Development Labor"
+
+
+def test_create_takes_sibling_account_name(ctx):
+    r = _post(ctx["client"], "/line", {"account_code": 2001, "description": "PM"})
+    assert r.status_code == 200, r.data
+    with ctx["app"].app_context():
+        assert db.session.get(BudgetLine, r.get_json()["id"]).account_name == "Production Staff"
