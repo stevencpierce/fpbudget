@@ -1343,6 +1343,30 @@ def section_for_code(code, default=None):
     return best
 
 
+def default_account_name(code, sibling_name=None):
+    """The account name a budget line gets when the caller sent none.
+
+    `budget_line.account_name` is NOT NULL, and the line-save route used to
+    leave it NULL whenever a client (API, agent, Quick Entry variants) sent
+    only `account_code` — every such create was an HTTP 500 (2026-12-17,
+    ERR-97BB30D9 et al.). Order: the name an existing line in the same
+    (budget, account_code) already carries, so a section never shows two
+    names; else the COA name for the code (exact, then its section); else
+    the code itself as text."""
+    if sibling_name and str(sibling_name).strip():
+        return str(sibling_name).strip()[:100]
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        return "Uncategorized"
+    if c in FP_COA_NAMES:
+        return FP_COA_NAMES[c]
+    sec = section_for_code(c)
+    if sec is not None and sec in FP_COA_NAMES:
+        return FP_COA_NAMES[sec]
+    return str(c)
+
+
 def calc_top_sheet(budget, lines, fringe_configs, actuals_by_code, payroll_profile=None, payroll_week_start=0):
     """
     Build Top Sheet rows grouped by COA section.
