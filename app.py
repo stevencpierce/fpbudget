@@ -746,6 +746,42 @@ def _csrf_context():
     return {"csrf_token": csrf_token}
 
 
+# ── The call sheets' own address (Steven, 2026-12-24) ────────────────────────
+# Crew, cast and clients never see the finance address. CALLSHEET_BASE_URL
+# (e.g. https://callsheets.example.com) is a second custom domain on this same
+# service. Links in texts and emails use it, and on that host ONLY the call
+# sheet pages answer: no sign-in page, no budgets. Unset = as before.
+_CALLSHEET_HOST_ENDPOINTS = {'callsheet_view_public', 'callsheet_confirm_public',
+                             'static', 'health', 'readyz'}
+
+
+def _callsheet_base_url():
+    raw = (os.getenv('CALLSHEET_BASE_URL') or '').strip().rstrip('/')
+    if raw and '://' not in raw:
+        raw = 'https://' + raw
+    return raw
+
+
+def _callsheet_link(token, fallback_base):
+    return f"{_callsheet_base_url() or (fallback_base or '').rstrip('/')}/callsheet/view/{token}"
+
+
+@app.before_request
+def _callsheet_host_gate():
+    base = _callsheet_base_url()
+    if not base:
+        return
+    on_public = (request.host or '').lower() == base.split('://', 1)[1].lower()
+    if on_public:
+        if request.endpoint not in _CALLSHEET_HOST_ENDPOINTS:
+            return Response("This link is not a call sheet. Please use the link in your "
+                            "text or email, or ask production to resend it.",
+                            status=404, mimetype='text/plain')
+    elif request.method == 'GET' and request.endpoint == 'callsheet_view_public':
+        # A link sent before the change still works, and lands on the new address.
+        return redirect(f"{base}{request.path}")
+
+
 @app.before_request
 def _csrf_protect():
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
@@ -2019,6 +2055,37 @@ def _amounts_in_name(nm):
             continue
         out.add(int(round(v * 100)))
     return out
+
+
+_CAMERA_NAME_RE = re.compile(r'^(img|dsc|dscn|pxl|photo|image|scan|screenshot|whatsapp)', re.I)
+
+
+def _different_invoice_numbers(num_a, name_a, num_b, name_b):
+    """True when two invoices plainly carry different invoice numbers: the
+    numbers the scan read, else the long number typed into each file name
+    ("2026266 - ESR Mix Ep103" / "2026267 - ESR Mix Ep104"). Camera and
+    scanner names say nothing (two photos of one bill), and dates and
+    amounts are not invoice numbers. False when either side is unknown."""
+    def key(n):
+        return re.sub(r'[^a-z0-9]', '', str(n or '').lower()).lstrip('0')
+
+    def tokens(nm):
+        stem = os.path.splitext(nm or '')[0]
+        if not stem or _CAMERA_NAME_RE.match(stem):
+            return set()
+        stem = _AMOUNT_TOKEN_RE.sub(' ', stem)
+        stem = re.sub(r'(?<!\d)20\d{2}[-_.]\d{2}[-_.]\d{2}(?!\d)', ' ', stem)
+        out = set()
+        for m in re.findall(r'(?<!\d)\d{5,}(?!\d)', stem):
+            if not (len(m) in (6, 8) and _date_in_name(m)):
+                out.add(m.lstrip('0'))
+        return out
+
+    a, b = key(num_a), key(num_b)
+    if a and b:
+        return a != b
+    ta, tb = tokens(name_a), tokens(name_b)
+    return bool(ta and tb and not (ta & tb))
 
 
 _NAME_ISO_DATE_RE = re.compile(r'(?<!\d)(20\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)')
@@ -3456,6 +3523,19 @@ def _notify_project_event(pid, subject, body, extra_emails=None):
     return sent
 
 
+def _sms_number(raw):
+    """A phone number as the carrier wants it (+16175550123), or None. A US
+    number may be typed with or without its leading 1; anything else needs
+    its + and country code."""
+    raw = (raw or '').strip()
+    digits = re.sub(r'\D', '', raw)
+    if raw.startswith('+'):
+        return '+' + digits if 8 <= len(digits) <= 15 else None
+    if len(digits) == 11 and digits.startswith('1'):
+        return '+' + digits
+    return '+1' + digits if len(digits) == 10 else None
+
+
 def _send_sms(to_phone, body):
     """Send SMS via Twilio — silently no-ops if not configured."""
     sid   = os.getenv('TWILIO_ACCOUNT_SID', '')
@@ -3463,13 +3543,10 @@ def _send_sms(to_phone, body):
     from_num = os.getenv('TWILIO_FROM_NUMBER', '')
     if not sid or not token or not from_num:
         return False
-    # Normalize phone: strip everything except digits and leading +
-    import re as _re
-    digits = _re.sub(r'[^\d+]', '', to_phone.strip())
+    digits = _sms_number(to_phone)
     if not digits:
+        logging.warning("SMS not sent: not a usable phone number")
         return False
-    if not digits.startswith('+'):
-        digits = '+1' + digits  # default to US
     try:
         from twilio.rest import Client as _TwilioClient
         from twilio.http.http_client import TwilioHttpClient as _TwilioHttp
@@ -6071,6 +6148,7 @@ def project_wrap_review(pid):
         logging.exception("[wrap review] file status failed for pid=%s", pid)
         db.session.rollback()
         data["rename_waiting"], data["wrap_job"] = 0, None
+    data["can_wrap"] = _user_project_role(pid) == 'owner'
     return render_template("wrap_review.html", **data)
 
 
@@ -6167,8 +6245,12 @@ def project_wrap(pid):
     name, checks each file is where its row says, writes the wrap file
     log, and only then files the Wrap Book and moves the folder. A file
     that could not be renamed or found stops the wrap and is listed on
-    the wrap review ("Wrap anyway" is a person's click)."""
+    the wrap review ("Wrap anyway" is a person's click). A project owner or
+    an admin only (Steven, 2026-12-24); editors keep the review page."""
     p = ProjectSheet.query.get_or_404(pid)
+    if _user_project_role(pid) != 'owner':
+        flash("Only the project's owner or an admin can wrap it.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
     # The backup rule (2026-12-04): a coded charge with no receipt, invoice
     # or written reason ("Needs backup", red) blocks wrap. Refunds and
     # credits with no backup (yellow) do not.
@@ -6176,9 +6258,12 @@ def project_wrap(pid):
         from routes.receipts import needs_backup_counts
         _red = needs_backup_counts(pid).get('red', 0)
     except Exception:
+        # Fail CLOSED (audit 2026-12-24): an unanswered check is not a pass.
         logging.exception("[wrap] backup check failed for pid=%s", pid)
         db.session.rollback()
-        _red = 0
+        flash("The backup check could not run, so nothing was wrapped. "
+              "Try again; if it keeps happening, send Claude this message.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
     if _red:
         flash(f"{_red} charge{'s' if _red != 1 else ''} still need{'s' if _red == 1 else ''} backup. "
               "Attach a receipt or invoice, or write the reason, then wrap.", "error")
@@ -6524,6 +6609,13 @@ def admin_import_dropbox():
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────
+
+@app.route("/projects/<int:pid>")
+@login_required
+def project_home(pid):
+    """The address a person types or shortens to: open the project."""
+    return redirect(url_for("project_budget_redirect", pid=pid))
+
 
 @app.route("/projects/<int:pid>/budget")
 @login_required
@@ -20548,6 +20640,11 @@ def activity_undo(pid, bid, aid):
         # Only the Dropbox re-link (Maintenance → Re-link documents, 2026-11-04)
         # is undoable on a document so far: it logs the old path in `before`.
         return jsonify({"ok": False, "error": "Undo isn't supported for this action yet"}), 400
+    if row.entity_type == 'transaction_match' and '"confirmed":' in (row.after_json or ''):
+        # A bulk confirm logged before 2026-12-24 carries the PROJECT id, not a
+        # charge id: undoing it would unlink an unrelated charge.
+        return jsonify({"ok": False, "error": "This was a bulk approval. Undo each match "
+                                              "from its own charge."}), 400
 
     # Visibility check — user must be allowed to see this row to undo it.
     # Scoped by budget OR project, like the lookup above: transaction /
@@ -23764,8 +23861,13 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
     thread. Progress is committed PER RECIPIENT (status 'sent'/'failed'), so
     the Send History reflects live state and a worker death mid-loop loses
     nothing already delivered. Was: 30 recipients = 30 sequential blocking
-    provider calls inside one web request."""
-    with flask_app.app_context():
+    provider calls inside one web request.
+
+    A REQUEST context, not only an app context: callsheet.html builds links
+    with url_for and reads the signed-in user. Without one the real sheet
+    failed to render on every send and the bare fallback PDF went out, the
+    same for every audience (audit 2026-12-24)."""
+    with flask_app.test_request_context(base_url=host_url or None):
         try:
             send = CallSheetSend.query.get(send_id)
             if send is None:
@@ -23851,7 +23953,7 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         personal_call = t
                         break
                 call_display = personal_call or general_call or 'TBD'
-                view_url = host_url.rstrip('/') + f"/callsheet/view/{rec.confirm_token}"
+                view_url = _callsheet_link(rec.confirm_token, host_url)
                 rtype = rec.recipient_type or 'crew'
 
                 subject_tmpl = _msg_for(rtype, 'subject')
@@ -23891,7 +23993,8 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         rec.status = "sent"
                 if phone:
                     sms_lines = [
-                        f"{project.name} — Call Sheet {date_display}",
+                        # Plain hyphen: one em dash doubles the length billed.
+                        f"{project.name} - Call Sheet {date_display}",
                         f"Hi {rec.name}, your call: {call_display}",
                     ]
                     if body_tmpl:
@@ -23908,7 +24011,8 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         if rec.status == "pending":
                             rec.status = "sent"
                 # Attempted but nothing went through → visible failure.
-                if rec.status == "pending" and (email_ok is False or sms_ok is False):
+                # So is somebody with no email and no phone: they got nothing.
+                if rec.status == "pending":
                     rec.status = "failed"
                 db.session.commit()   # per-recipient progress survives crashes
         except Exception as _we:
@@ -23953,7 +24057,7 @@ def callsheet_prepare_send(pid, bid, date_str):
         schedule_mode=sched_mode,
         version_label=version_label,
         notes=data.get("notes", ""),
-        sent_by=ADMIN_EMAIL,
+        sent_by=getattr(current_user, 'email', None) or ADMIN_EMAIL,
         sent_at=datetime.utcnow(),
     )
     db.session.add(send)
@@ -24454,7 +24558,43 @@ def _build_callsheet_recipient_context(send, rec_name, rec_email, rec_type):
     cs_view, csv_flags = _callsheet_audience_flags(_resolved_view)
     ctx["cs_view"] = cs_view
     ctx["csv"] = csv_flags
+    ctx.update(_callsheet_public_context(ctx, csv_flags))
     return ctx
+
+
+# What the sheet's own scripts keep for the editor and the send panel. A
+# recipient's page is a public link: it carries none of it.
+_CS_EDITOR_ONLY = {'available_contacts': list, 'key_contacts': list, 'confirm_status': dict,
+                   'sent_versions': dict, 'project_unions_cs_json': list,
+                   'project_partners_cs_json': list, 'on_day_names': list, 'on_day_emails': list}
+
+
+def _callsheet_public_context(ctx, flags):
+    """Overrides for a recipient's page: hiding a column is not enough, the
+    page source must not hold what this audience may not see (audit
+    2026-12-24: every link carried the whole crew's phones and emails)."""
+    import copy
+    out = {k: make() for k, make in _CS_EDITOR_ONLY.items()}
+    if not flags.get('reps'):
+        out['rep_contacts'] = []
+    if not flags.get('clients'):
+        out['project_clients_cs'] = []
+    cs = copy.deepcopy(ctx.get('cs_data') or {})
+    cs.pop('audience_messages', None)
+    # The logo files sit behind the sign-in, so a recipient saw broken
+    # pictures: carry them in the page, as the PDF does.
+    out['cs_logos'] = _resolve_callsheet_logos(ctx.get('cs_data') or {}, ctx.get('project'), embed=True)
+    if not flags.get('kp_contact'):
+        for row in cs.get('key_personnel') or []:
+            if isinstance(row, dict):
+                row.pop('phone', None)
+                row.pop('email', None)
+    if not flags.get('dept_notes'):
+        cs.pop('dept_notes', None)
+    if not flags.get('background'):
+        cs.pop('extras', None)
+    out['cs_data'] = cs
+    return out
 
 
 @app.route("/callsheet/view/<token>")
@@ -24463,7 +24603,8 @@ def callsheet_view_public(token):
     rec = CallSheetRecipient.query.filter_by(confirm_token=token).first_or_404()
     if not rec.viewed_at:
         rec.viewed_at = datetime.utcnow()
-        if rec.status == "sent":
+        # They opened it, however the link reached them.
+        if rec.status != "confirmed":
             rec.status = "viewed"
         db.session.commit()
     send = CallSheetSend.query.get(rec.send_id)
@@ -32454,6 +32595,12 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
                               and _nd_sim(vendor_name, _nd.vendor) >= 0.55)
                 _name_ok = (filename and _nd.original_filename
                             and filename.strip().lower() == _nd.original_filename.strip().lower())
+                # Two invoices with different invoice numbers are two bills,
+                # whatever the amount and date (Gramercy Post, 2026-12-11).
+                if (result.get("doc_type") == 'invoice' and _nd.category == 'invoice'
+                        and _different_invoice_numbers(doc_number, filename,
+                                                       _nd.doc_number, _nd.original_filename)):
+                    continue
                 if (_dates_ok and _vendor_ok) or (_name_ok and (_dates_ok or _vendor_ok)):
                     duplicate_of = _nd
                     logging.info(f"[dedupe] near-duplicate flag: new '{filename}' "
@@ -34590,12 +34737,19 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
                      .filter(db.or_(Transaction.budget_line_id.isnot(None),
                                     Transaction.account_code.isnot(None)))
                      .first())
-        # Electronic charges (bank/CSV) currently matched to THIS copy — the
-        # user must decide whether to unlink them or re-point them to the kept
-        # original before we bury this copy. (User 2026-06-17.)
+        # Real charges backed by THIS copy — matched to it, or holding it as
+        # extra backup (expense_evidence) — the user must decide whether to
+        # unlink them or re-point them to the kept original before we bury
+        # this copy. (User 2026-06-17; evidence rows and reconciled / hand-
+        # typed charges counted since the 2026-12-24 audit.)
+        from models import ExpenseEvidence as _EvD
+        _ev_tids = [r[0] for r in db.session.query(_EvD.transaction_id)
+                    .filter(_EvD.doc_upload_id == upload.id).all()]
         _linked_charges = (Transaction.query
-                           .filter(Transaction.doc_upload_id == upload.id,
-                                   Transaction.source.in_(('qbo_sync', 'csv_import')))
+                           .filter(db.or_(Transaction.doc_upload_id == upload.id,
+                                          Transaction.id.in_(_ev_tids or [-1])),
+                                   db.or_(Transaction.source.is_(None),
+                                          Transaction.source != 'doc_upload'))
                            .all())
         # The canonical copy of this set (same bytes, not itself a duplicate) —
         # the target for "re-point the charge to the original".
@@ -34637,8 +34791,16 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
         transferred = 0
         if force and link_mode == 'transfer' and keeper and _linked_charges:
             for c in _linked_charges:
-                c.doc_upload_id = keeper.id          # canonical copy now backs this charge
+                if c.doc_upload_id == upload.id:
+                    c.doc_upload_id = keeper.id      # canonical copy now backs this charge
+                _has = _EvD.query.filter_by(transaction_id=c.id, doc_upload_id=keeper.id).first()
+                for _e in _EvD.query.filter_by(transaction_id=c.id, doc_upload_id=upload.id).all():
+                    if _has is None:
+                        _e.doc_upload_id, _has = keeper.id, _e
+                    else:
+                        db.session.delete(_e)
                 transferred += 1
+            db.session.flush()
             # The kept copy's own phantom ledger row is now superseded by the
             # real charge — drop it so the spend isn't double-counted.
             try:
@@ -34675,6 +34837,9 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
             _delete_evidence_for_txns([r[0] for r in db.session.query(Transaction.id)
                                        .filter_by(doc_upload_id=upload.id, source='doc_upload').all()])
             Transaction.query.filter_by(doc_upload_id=upload.id, source='doc_upload').delete(synchronize_session=False)
+            # A buried copy backs nothing: a charge that still held it would
+            # stay green and pass the wrap gate with its file in _DUPLICATES.
+            _EvD.query.filter_by(doc_upload_id=upload.id).delete(synchronize_session=False)
             # Any electronic txn that was tentatively paired to this now-duplicate
             # receipt is unlinked (not deleted) so it returns to the unmatched pile.
             Transaction.query.filter_by(doc_upload_id=upload.id).update(
@@ -39119,6 +39284,17 @@ def debug_budget_calc_trace(bid):
 @app.errorhandler(404)
 def page_not_found(e):
     return render_template("404.html"), 404
+
+
+@app.errorhandler(403)
+def page_forbidden(e):
+    """A person opening a page gets words and a way back; a script's request
+    keeps the plain answer it already handles."""
+    if (request.method == 'GET' and current_user.is_authenticated
+            and request.headers.get('Sec-Fetch-Mode', 'navigate') == 'navigate'
+            and 'text/html' in (request.headers.get('Accept') or '')):
+        return render_template("403.html"), 403
+    return e
 
 
 # ── Global 500 handler — traceback + error-ref ────────────────────────────────

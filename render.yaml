@@ -53,5 +53,8 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      # The call sheets' own address, e.g. https://callsheets.thefp.tv (app.py _callsheet_base_url)
+      - key: CALLSHEET_BASE_URL
+        sync: false
       - key: GOOGLE_MAPS_API_KEY
         sync: false

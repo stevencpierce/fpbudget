@@ -51,6 +51,7 @@ function initGantt(pid, bid, activeProfileId) {
   _pid             = pid;
   _bid             = bid;
   _activeProfileId = activeProfileId;
+  fetchTotals();
 
   // Restore horizontal scroll
   const wrap = document.getElementById('gantt-scroll-wrap');
@@ -1503,8 +1504,8 @@ function scheduleTotalsRefresh() {
   _totalsTimer = setTimeout(fetchTotals, 800);
 }
 
-// Refresh totals (and float bar) once on load in case server snapshot is stale
-fetchTotals();
+// Refreshed once on load in case the server snapshot is stale — from initGantt,
+// which knows the project (called here it asked for /projects/undefined/…).
 
 async function fetchTotals() {
   try {

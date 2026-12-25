@@ -177,7 +177,7 @@
     }
 
     // Bulk move: dropdown change triggers confirm + move
-    document.getElementById('cat-bulk-move-select').addEventListener('change', async (e) => {
+    document.getElementById('cat-bulk-move-select')?.addEventListener('change', async (e) => {
       const toCode = parseInt(e.target.value);
       if (!toCode) return;
       const ids = _getCheckedIds();
@@ -217,13 +217,13 @@
       if (e.target.matches('.cat-row-check')) _updateBulkBtns();
     });
     // Check / uncheck all
-    document.getElementById('cat-check-all').addEventListener('change', (e) => {
+    document.getElementById('cat-check-all')?.addEventListener('change', (e) => {
       const v = e.target.checked;
       document.querySelectorAll('.cat-row-check').forEach(cb => { cb.checked = v; });
       _updateBulkBtns();
     });
 
-    document.getElementById('cat-bulk-delete-btn').addEventListener('click', async () => {
+    document.getElementById('cat-bulk-delete-btn')?.addEventListener('click', async () => {
       const ids = _getCheckedIds();
       if (!ids.length) return;
       if (!confirm(`Permanently DELETE ${ids.length} checked item(s)?\n\nThis cannot be undone.`)) return;

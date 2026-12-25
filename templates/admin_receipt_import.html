@@ -257,13 +257,13 @@
   $('ri-onebyone').addEventListener('click', () => { const rows = job.lists.strong || []; if (rows.length) review(rows[0].doc_id, rows); });
   $('ri-approve').addEventListener('click', async () => {
     const by = new Map((job.lists.strong || []).map(r => [r.doc_id, r]));
-    const tids = Array.from(sel).map(id => by.get(id)).filter(r => r && approvable(r)).map(r => r.best.id);
+    const tids = Array.from(sel).map(id => by.get(id)).filter(r => r && approvable(r)).map(r => ({ tid: r.best.id, doc_id: r.doc_id }));
     if (!tids.length || !confirm(`Link ${tids.length} receipt(s) to their charges? Each can be undone from the charge.`)) return;
     $('ri-approve').disabled = true;
     try {
-      const r = await call(`/projects/${job.pid}/actuals/matches/confirm-bulk`, { tids });
+      const r = await call(`/projects/${job.pid}/actuals/matches/confirm-bulk`, { pairs: tids });
       sel.clear();
-      alert(`${r.confirmed || 0} approved` + (r.held ? ` · ${r.held} held for "Which is right?"` : '') + (r.failed ? ` · ${r.failed} failed` : ''));
+      alert(`${r.confirmed || 0} approved` + (r.held ? ` · ${r.held} held for "Which is right?"` : '') + (r.changed ? ` · ${r.changed} changed since you looked, check again` : '') + (r.failed ? ` · ${r.failed} failed` : ''));
       await loadResults();
     } catch (e) { alert(e.message); $('ri-approve').disabled = false; }
   });

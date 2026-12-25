@@ -621,10 +621,10 @@ async function addFiles(files) {
 function openCamera()  { document.getElementById('cameraInput').click(); }
 function openLibrary() { document.getElementById('libraryInput').click(); }
 
-document.getElementById('cameraInput').addEventListener('change', function () {
+document.getElementById('cameraInput')?.addEventListener('change', function () {
   addFiles(Array.from(this.files)); this.value = '';
 });
-document.getElementById('libraryInput').addEventListener('change', function () {
+document.getElementById('libraryInput')?.addEventListener('change', function () {
   addFiles(Array.from(this.files)); this.value = '';
 });
 

@@ -335,6 +335,14 @@ def assign_backup_indexes(conn=None, tids=None, pid=None):
         params['pid'] = int(pid)
     sql += ' ORDER BY e.transaction_id, e.created_at, e.id'
     rows = conn.execute(sa.text(sql), params).fetchall()
+    if rows and conn.dialect.name == 'postgresql':
+        # Two confirms on one charge at once must not both hand out "A": hold
+        # the charges (id order, no deadlock), then read again what is still
+        # without a letter (audit 2026-12-24).
+        held = ','.join(str(x) for x in sorted({int(r[1]) for r in rows}))
+        conn.execute(sa.text(f'SELECT id FROM "transaction" WHERE id IN ({held}) '
+                             'ORDER BY id FOR UPDATE'))
+        rows = conn.execute(sa.text(sql), params).fetchall()
     last = {}
     for eid, tid in rows:
         if tid not in last:

@@ -87,14 +87,22 @@ def wrap_name(label, txn_date, vendor, amount, filename):
     return f"{pc.file_number(label)}_{d}_{_clean(vendor)}_{abs(float(amount or 0)):.2f}{ext}"
 
 
-def register_rows(pid):
+def _may_number(pid):
+    """Looking at the register never writes for a viewer (audit 2026-12-24);
+    an editor's look still numbers anything the flush hook missed."""
+    return core._user_project_role(pid) in ('owner', 'editor', 'collaborator')
+
+
+def register_rows(pid, number=True):
     """One dict per coded charge, in number order: {id, number, seq, date,
     vendor, amount, paid_with, level, status, reason, backups: [{doc_id,
     label, name, wrap_name}], pieces: [{key, label, amount}]}.
-    Numbers anything not yet numbered; the caller commits."""
-    pc.assign_ref_numbers(pid)
-    pc.assign_backup_indexes(pid=pid)
-    db.session.flush()
+    Numbers anything not yet numbered (unless number=False); the caller
+    commits."""
+    if number:
+        pc.assign_ref_numbers(pid)
+        pc.assign_backup_indexes(pid=pid)
+        db.session.flush()
     levels = {tid: v for tid, v in rc.backup_levels(pid).items() if v['level']}
     if not levels:
         return []
@@ -209,7 +217,7 @@ def _stem(p):
 def receipt_register(pid):
     _require_project_role(pid, 'viewer')
     p = ProjectSheet.query.get_or_404(pid)
-    rows = register_rows(pid)
+    rows = register_rows(pid, number=_may_number(pid))
     db.session.commit()
     by = 'line' if request.args.get('by') == 'line' else 'number'
     show = request.args.get('show') if request.args.get('show') in ('red', 'yellow') else None
@@ -227,7 +235,7 @@ def receipt_register(pid):
 def receipt_register_json(pid):
     _require_project_role(pid, 'viewer')
     ProjectSheet.query.get_or_404(pid)
-    rows = register_rows(pid)
+    rows = register_rows(pid, number=_may_number(pid))
     db.session.commit()
     return jsonify({"rows": rows, "counts": _counts(rows),
                     "lines": [{k: g[k] for k in ('key', 'label', 'count', 'actual')} for g in by_line(rows)]})
@@ -256,7 +264,7 @@ def receipt_register_xlsx(pid):
     import ledger_export as lx
     _require_project_role(pid, 'viewer')
     p = ProjectSheet.query.get_or_404(pid)
-    rows = register_rows(pid)
+    rows = register_rows(pid, number=_may_number(pid))
     db.session.commit()
     body = lx.ledger_xlsx(register_sheets(rows))
     name = f"{_stem(p)}_receipt_register_{datetime.utcnow().strftime('%Y%m%d')}.xlsx"
