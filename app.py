@@ -4530,8 +4530,30 @@ def budget_live(pid, bid):
         "updated_at": b.updated_at.isoformat() if b.updated_at else None,
         "line_ids":   [ln.id for ln in lines],
         "lines":      line_results,
+        "by":         _recent_line_editors(bid),
         "last_edit":  {"name": editor["name"], "at": editor["at"].isoformat()} if editor else None,
     })
+
+def _recent_line_editors(bid):
+    """Who last changed each line in the past half hour, from the activity log
+    (shared by every worker, unlike the live channel): {line id: {log, user,
+    name}}. The budget page names them on a waiting change (b23.js)."""
+    try:
+        rows = (db.session.query(ActivityLog.id, ActivityLog.entity_id, ActivityLog.user_id, User.name)
+                .outerjoin(User, User.id == ActivityLog.user_id)
+                .filter(ActivityLog.created_at > datetime.utcnow() - timedelta(minutes=30),
+                        ActivityLog.budget_id == bid, ActivityLog.entity_type == 'budget_line',
+                        ActivityLog.entity_id.isnot(None))
+                .order_by(ActivityLog.id.desc()).limit(500).all())
+    except Exception as e:
+        db.session.rollback()
+        logging.warning(f"[live] line editors unavailable: {e}")
+        return {}
+    out = {}
+    for log, lid, uid, name in rows:
+        out.setdefault(str(lid), {"log": log, "user": uid, "name": name or ""})
+    return out
+
 
 # ── SocketIO event handlers ───────────────────────────────────────────────────
 
