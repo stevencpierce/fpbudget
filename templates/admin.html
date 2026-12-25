@@ -71,7 +71,8 @@
   .status-dot { display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:.35rem; }
   .dot-active   { background:var(--green); }
   .dot-inactive { background:var(--text-muted); }
-  .action-row { display:flex;gap:.3rem;flex-wrap:wrap; }
+  .action-row { display:flex;gap:.3rem;flex-wrap:wrap;align-items:center; }
+  .act-gap { width:1px;height:18px;background:var(--border);margin:0 .5rem; }
   .btn-xs {
     padding:.22rem .55rem;font-size:.75rem;border-radius:5px;
     border:1px solid var(--border);background:transparent;
@@ -205,9 +206,10 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="btn-xs">Reset PW</button>
               </form>
-              <form method="POST" action="{{ url_for('admin_user_toggle_active',uid=u.id) }}" style="display:contents">
+              <span class="act-gap" aria-hidden="true"></span>
+              <form method="POST" action="{{ url_for('admin_user_toggle_active',uid=u.id) }}" style="display:contents"{% if u.is_active %} class="confirm-form" data-msg="Deactivate {{ u.email }}? They cannot sign in until you activate them again."{% endif %}>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn-xs" {% if u.id==current_user.id %}disabled{% endif %}>{{ 'Deactivate' if u.is_active else 'Activate' }}</button>
+                <button class="btn-xs" {% if u.id==current_user.id %}disabled{% endif %}>{{ 'Deactivate' if u.is_active else 'Activate' }}</button>{% if u.id==current_user.id %}<span class="why">This is you</span>{% endif %}
               </form>
               {% if (current_user.role=='super_admin' and u.id!=current_user.id) or (current_user.role=='admin' and u.role not in ('super_admin','admin','ai_agent') and u.id!=current_user.id) %}
               <form method="POST" action="{{ url_for('admin_user_delete',uid=u.id) }}" style="display:contents" class="confirm-form" data-msg="Delete {{ u.email }}? Cannot be undone.">
@@ -233,7 +235,7 @@
     <form method="POST" action="{{ url_for('admin_user_create') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="create-form">
-        <div class="fg"><label>Full Name</label><input type="text" name="name" placeholder="Jane Smith"></div>
+        <div class="fg"><label for="new-name">Full Name</label><input type="text" name="name" id="new-name" placeholder="Jane Smith"></div>
         <div class="fg"><label>Email <span style="color:#f87171">*</span></label><input type="email" name="email" required placeholder="jane@example.com"></div>
         <div class="fg">
           <label>Role</label>
@@ -281,12 +283,12 @@
           {% if not pas %}<span style="font-size:.78rem;color:var(--text-muted)">No users assigned</span>{% endif %}
         </div>
         <div class="add-row">
-          <select id="au-{{ project.id }}">
+          <select id="au-{{ project.id }}" aria-label="User to add to {{ project.name }}">
             <option value="">Add user…</option>
             {% for u in users %}{% set already=project_access|selectattr('project_id','eq',project.id)|selectattr('user_id','eq',u.id)|list|length>0 %}{% if not already %}
             <option value="{{ u.id }}">{{ u.name or u.email }}</option>{% endif %}{% endfor %}
           </select>
-          <select id="ar-{{ project.id }}">
+          <select id="ar-{{ project.id }}" aria-label="Access level on {{ project.name }}">
             <option value="editor">Editor</option>
             <option value="viewer">Viewer (read-only)</option>
             <option value="docs_only">Docs Only</option>

@@ -216,6 +216,7 @@ a:hover { text-decoration: underline; }
 input[type="text"],
 input[type="number"],
 input[type="email"],
+input[type="tel"],
 input[type="password"],
 select,
 .select-sm {

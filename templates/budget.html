@@ -2922,9 +2922,10 @@
 
   {% if not sections %}
   <div class="empty-state">
-    <p>No budget lines yet.</p>
+    <p class="lead">No budget lines yet</p>
+    <p>Each line is one person or one cost. Add the first one here.</p>
     <div style="display:flex;gap:.75rem;justify-content:center;margin-top:1rem">
-      <button class="btn btn-outline" onclick="addLineModal()">+ Single Line</button>
+      <button class="btn btn-outline" onclick="addLineModal()">+ Add the first line</button>
     </div>
   </div>
   {% endif %}

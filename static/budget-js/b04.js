@@ -573,6 +573,7 @@
     })();
 
     function _actualsToast(msg, color) {
+      if (window.FP && FP.explain && /^(red)$/.test(color || '')) msg = FP.explain(msg);
       const t = document.createElement('div');
       t.textContent = msg;
       const c = color || 'green';

@@ -128,13 +128,13 @@
 
   <div class="cat-toolbar">
     <label style="font-size:.85rem;color:var(--text-muted)">Filter:</label>
-    <select id="cat-filter">
+    <select id="cat-filter" aria-label="Show category">
       <option value="">All departments</option>
       {% for code, name in coa_sections %}
       <option value="{{ code }}">{{ code }} — {{ name }}</option>
       {% endfor %}
     </select>
-    <input type="text" id="cat-search" placeholder="Search label / group..." style="flex:1;min-width:180px">
+    <input type="text" id="cat-search" aria-label="Search the catalog" placeholder="Search label / group..." style="flex:1;min-width:180px">
     <label style="font-size:.8rem;color:var(--text-muted);display:flex;align-items:center;gap:4px">
       <input type="checkbox" id="cat-show-inactive"> Show inactive
     </label>

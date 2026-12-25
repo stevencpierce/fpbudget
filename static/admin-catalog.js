@@ -320,6 +320,7 @@
   }
 
   function _showToast(kind, msg) {
+    if (window.FP && FP.explain && /^(error)$/.test(kind || '')) msg = FP.explain(msg);
     // Remove any existing toast
     var old = document.querySelector('.cat-toast');
     if (old) old.remove();
@@ -327,7 +328,7 @@
     toast.className = 'cat-toast ' + (kind || '');
     toast.textContent = (kind === 'success' ? '✓ ' : '⚠ ') + msg;
     document.body.appendChild(toast);
-    setTimeout(function() { if (toast.parentNode) toast.remove(); }, 2500);
+    setTimeout(function() { if (toast.parentNode) toast.remove(); }, kind === 'error' ? 8000 : 2500);
   }
 
   // ── API calls ───────────────────────────────────────────────────────────

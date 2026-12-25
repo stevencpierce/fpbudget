@@ -45,6 +45,7 @@
   .btn-book { background: #1e3a8a; color: #fff; }
   .btn-wrap { background: #15803d; color: #fff; }
   .btn-book:hover { background: #1e40af; } .btn-wrap:hover { background: #166534; }
+  p { max-width: 90ch; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -159,6 +160,7 @@
           onsubmit="return confirm('Wrap {{ project.name | e }}? Backup files are renamed and checked, the Wrap Book is filed, then the Dropbox folder moves to _WRAPPED PROJECTS.')">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="btn btn-wrap"{% if bc.red or (wj and wj.running) %} disabled style="opacity:.5;cursor:not-allowed" title="{{ 'Needs backup blocks wrap' if bc.red else 'Wrapping now' }}"{% endif %}>✅ Wrap project</button>
+      {% if bc.red or (wj and wj.running) %}<div class="muted" style="font-size:9.5pt;margin-top:4px">{{ (bc.red ~ ' charge' ~ ('s' if bc.red != 1 else '') ~ ' still need' ~ ('' if bc.red != 1 else 's') ~ ' backup') if bc.red else 'Wrapping now. This page updates itself.' }}</div>{% endif %}
     </form>
     {% if wj and wj.stopped and not wj.running and not bc.red and project.status != 'wrapped' %}
     <form method="POST" action="{{ url_for('project_wrap', pid=project.id) }}" style="margin:0"

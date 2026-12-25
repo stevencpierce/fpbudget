@@ -300,14 +300,14 @@
     if (t.receipt) { AW.toast('This charge already has a receipt. Unlink it from the row menu to replace it.', 'yellow'); return; }
     attachFor = t; attachDoc = null;
     $('aw-attach-sub').textContent = `${t.vendor} · ${money(t.amount)} · ${AW.shortDate(t.date)}`;
-    $('aw-attach-err').textContent = ''; $('aw-attach-note').textContent = '';
+    $('aw-attach-err').textContent = ''; $('aw-attach-note').textContent = 'Choose a receipt to turn on Link.';
     $('aw-attach-link').disabled = true;
     renderInbox();
     openDialog('aw-attach');
   };
   $('aw-attach-inbox').addEventListener('change', e => {
     const r = e.target.closest('input[type="radio"]'); if (!r) return;
-    attachDoc = +r.value; $('aw-attach-link').disabled = false;
+    attachDoc = +r.value; $('aw-attach-link').disabled = false; $('aw-attach-note').textContent = '';
   });
   $('aw-attach-link').addEventListener('click', async () => {
     if (!attachFor || !attachDoc) return;

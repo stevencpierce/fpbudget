@@ -19,17 +19,19 @@
       {% if t.description %} · {{ t.description }}{% endif %}</div>
     <div class="project-card-actions">
       <a href="{{ url_for('template_edit', tid=t.id) }}" class="btn btn-sm btn-outline">Edit</a>
-      <form method="POST" action="{{ url_for('template_delete', tid=t.id) }}" style="display:inline"
-            onsubmit="return confirm('Delete template?')">
+      <form method="POST" action="{{ url_for('template_delete', tid=t.id) }}" class="sep-danger"
+            onsubmit="return confirm('Delete the template {{ t.name | e }}? Budgets already made from it are not changed. This cannot be undone.')">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-sm btn-ghost">Delete</button>
+        <button type="submit" class="btn btn-sm btn-remove">Delete</button>
       </form>
     </div>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<div class="empty-state"><p>No templates yet.</p></div>
+<div class="empty-state"><p class="lead">No templates yet</p>
+  <p>A template is a budget's lines without the numbers, so a new job starts from a list you trust.</p>
+  <button type="button" class="btn btn-primary" onclick="document.getElementById('new-tmpl-modal').classList.remove('hidden')">+ New Template</button></div>
 {% endif %}
 
 <div id="new-tmpl-modal" class="modal hidden">

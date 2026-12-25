@@ -8,7 +8,7 @@
   <form method="POST" action="{{ url_for('project_share', pid=project.id) }}"
         style="display:flex;gap:8px;align-items:center;margin-top:24px">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input type="email" name="email" required placeholder="collaborator@email.com" style="flex:1">
+    <input type="email" name="email" required aria-label="Email of the person to add" placeholder="collaborator@email.com" style="flex:1">
     <button type="submit" class="btn btn-primary">Add Collaborator</button>
   </form>
 
@@ -58,7 +58,7 @@
       </tbody>
     </table>
     {% else %}
-    <p style="color:#999;margin-top:12px">No collaborators yet.</p>
+    <p class="muted" style="margin-top:12px">No one has been added yet. Add someone by email above, then choose what they can do.</p>
     {% endif %}
   </div>
 

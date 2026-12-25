@@ -10,20 +10,22 @@
   </button>
 </div>
 
-<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:1rem">
-  <input type="text" id="proj-search" placeholder="Search projects..." oninput="filterProjects()"
-         style="flex:1;min-width:180px;padding:6px 10px;font-size:.85rem">
-  <select id="proj-status-filter" onchange="filterProjects()" style="padding:6px 8px;font-size:.85rem">
-    <option value="active">Active</option>
-    <option value="wrapped">Wrapped</option>
-    <option value="archived">Archived</option>
-    <option value="all">All</option>
-  </select>
-  <select id="proj-sort" onchange="filterProjects()" style="padding:6px 8px;font-size:.85rem">
-    <option value="newest">Newest</option>
-    <option value="oldest">Oldest</option>
-    <option value="alpha">Alphabetical</option>
-  </select>
+<div class="filter-bar">
+  <div class="field"><label for="proj-search">Search projects</label>
+    <input type="text" id="proj-search" placeholder="Name" oninput="filterProjects()"></div>
+  <div class="field"><label for="proj-status-filter">Status</label>
+    <select id="proj-status-filter" onchange="filterProjects()">
+      <option value="active">Active</option>
+      <option value="wrapped">Wrapped</option>
+      <option value="archived">Archived</option>
+      <option value="all">All</option>
+    </select></div>
+  <div class="field"><label for="proj-sort">Sort by</label>
+    <select id="proj-sort" onchange="filterProjects()">
+      <option value="newest">Newest</option>
+      <option value="oldest">Oldest</option>
+      <option value="alpha">Alphabetical</option>
+    </select></div>
 </div>
 
 <!-- Bulk action bar (appears when any project card is checked) -->
@@ -36,14 +38,14 @@
     <button type="button" class="btn btn-sm btn-outline" onclick="bulkAction('archive')">
       Archive Selected
     </button>
+    <button type="button" class="btn btn-sm btn-outline" onclick="clearSelection()">
+      Clear selection
+    </button>
     {% if current_user.role == 'super_admin' %}
-    <button type="button" class="btn btn-sm btn-ghost bulk-danger" onclick="bulkAction('delete')">
+    <button type="button" class="btn btn-sm btn-remove bulk-danger" style="margin-left:1.5rem" onclick="bulkAction('delete')">
       Delete Selected
     </button>
     {% endif %}
-    <button type="button" class="btn btn-sm btn-ghost" onclick="clearSelection()">
-      Clear
-    </button>
   </div>
 </div>
 
@@ -156,10 +158,10 @@
               data-name="{{ p.name | e }}">Duplicate</button>
       {% endif %}
       {% if current_user.role == 'super_admin' %}
-      <form method="POST" action="{{ url_for('project_delete', pid=p.id) }}" style="display:inline"
-            onsubmit="return confirm('Permanently delete {{ p.name | e }} and all its budgets?')">
+      <form method="POST" action="{{ url_for('project_delete', pid=p.id) }}" style="display:inline" class="sep-danger"
+            onsubmit="return confirm('Permanently delete {{ p.name | e }} and all its budgets? This cannot be undone.')">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-sm btn-ghost" title="Permanently delete (super admin)">✕</button>
+        <button type="submit" class="btn btn-sm btn-remove" title="Permanently delete (super admin only)">Delete forever</button>
       </form>
       {% endif %}
     </div>
@@ -178,10 +180,10 @@
         <button type="submit" class="btn btn-sm btn-outline">Reactivate</button>
       </form>
       {% if current_user.role == 'super_admin' %}
-      <form method="POST" action="{{ url_for('project_delete', pid=p.id) }}" style="display:inline"
+      <form method="POST" action="{{ url_for('project_delete', pid=p.id) }}" class="sep-danger"
             onsubmit="return confirm('Permanently delete {{ p.name | e }} and all its budgets? This cannot be undone.')">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-sm btn-ghost" title="Permanently delete (super admin only)">✕ Delete forever</button>
+        <button type="submit" class="btn btn-sm btn-remove" title="Permanently delete (super admin only)">Delete forever</button>
       </form>
       {% endif %}
     </div>
@@ -189,7 +191,9 @@
   {% endfor %}
 </div>
 <div id="proj-empty" class="empty-state" style="display:none">
-  <p>No projects match your search.</p>
+  <p class="lead" id="proj-empty-lead"></p>
+  <p id="proj-empty-next"></p>
+  <button type="button" class="btn btn-primary" id="proj-empty-btn"></button>
 </div>
 
 <!-- New Project Modal -->
@@ -642,6 +646,19 @@ function filterProjects() {
   // Also re-append hidden ones at the end so DOM stays consistent
   cards.filter(c => c.style.display === 'none').forEach(c => grid.appendChild(c));
   document.getElementById('proj-empty').style.display = visible === 0 ? '' : 'none';
+  if (!visible) {
+    const none = !cards.length, btn = document.getElementById('proj-empty-btn');
+    const word = { active: 'active ', wrapped: 'wrapped ', archived: 'archived ' }[status] || '';
+    document.getElementById('proj-empty-lead').textContent = none ? 'Start your first project' : q ? `No ${word}project is called “${q}”` : `No ${word}projects`;
+    document.getElementById('proj-empty-next').textContent = none
+      ? 'A project holds its budget, schedule, call sheets and receipts.'
+      : q && status !== 'all' ? 'It may be under another status. Look in all projects.'
+      : q ? 'Check the spelling, or clear the search.'
+      : status === 'wrapped' ? 'A project moves here when its owner wraps it.' : status === 'archived' ? 'A project moves here when it is archived. It can be brought back at any time.' : 'Look in all projects, or start a new one.';
+    btn.textContent = none ? '+ New Project' : q && status === 'all' ? 'Clear search' : 'Show all projects';
+    btn.onclick = none ? () => document.getElementById('new-project-modal').classList.remove('hidden')
+      : () => { if (status === 'all') document.getElementById('proj-search').value = ''; else document.getElementById('proj-status-filter').value = 'all'; filterProjects(); };
+  }
 }
 
 // Auto-fill device timezone into new project form

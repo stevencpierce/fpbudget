@@ -460,7 +460,7 @@
     {% if prev_date %}
     <a href="{{ url_for('callsheet_view', pid=project.id, bid=budget.id, date_str=prev_date.isoformat()) }}" class="btn btn-sm btn-outline cs-date-nav-btn">← Prev Day</a>
     {% else %}
-    <button class="btn btn-sm btn-outline cs-date-nav-btn" disabled>← Prev Day</button>
+    <button class="btn btn-sm btn-outline cs-date-nav-btn" disabled title="This is the first scheduled day">← Prev Day</button>
     {% endif %}
     <form method="get" action="" id="cs-date-jump-form" class="cs-date-jump-form">
       <select name="date_select" id="cs-date-select" onchange="jumpToDate(this)">
@@ -474,10 +474,10 @@
     {% if next_date %}
     <a href="{{ url_for('callsheet_view', pid=project.id, bid=budget.id, date_str=next_date.isoformat()) }}" class="btn btn-sm btn-outline cs-date-nav-btn">Next Day →</a>
     {% else %}
-    <button class="btn btn-sm btn-outline cs-date-nav-btn" disabled>Next Day →</button>
+    <button class="btn btn-sm btn-outline cs-date-nav-btn" disabled title="This is the last scheduled day">Next Day →</button>
     {% endif %}
   {% else %}
-    <span class="cs-placeholder">No schedule dates found for this budget in {{ sched_mode }} mode.</span>
+    <span class="cs-placeholder">No shoot days on the {{ sched_mode }} schedule yet. <a href="{{ url_for('gantt_view', pid=project.id, bid=budget.id) }}">Add days on the Schedule</a> and each one gets a call sheet.</span>
   {% endif %}
 </div>
 
@@ -1246,7 +1246,7 @@
           <button class="btn btn-xs btn-ghost" id="crew-view-toggle" onclick="toggleCrewView()" title="Toggle department/flat view">By Dept</button>
         </div>
       </div>
-      <div class="cs-screen-only muted" style="font-size:.68rem;margin:-2px 0 4px">
+      <div class="cs-screen-only muted" style="font-size:.74rem;line-height:1.55;max-width:90ch;margin:-2px 0 6px">
         Call times follow the General Call; type a time on a line to override it (it persists even if the General Call changes) — clear it to follow the General Call again. Codes: <strong>NC</strong> no call · <strong>OC</strong> on call · <strong>RE</strong> remote.
       </div>
       {% if crew_p2_all %}
@@ -1554,7 +1554,7 @@
       <div class="callsheet-section-title" style="display:flex;align-items:center;justify-content:space-between">
         <span><span class="cs-hide-toggle cs-screen-only" data-cs-key="section:quote" title="Hide / show Quote of the Day">👁</span>Quote of the Day</span>
         <div class="cs-screen-only" style="display:flex;align-items:center;gap:.4rem">
-          <select id="cs-quote-type" class="cs-quote-type-select">
+          <select id="cs-quote-type" aria-label="Kind of quote" class="cs-quote-type-select">
             <option value="random">Random</option>
             <option value="film">Film</option>
             <option value="tv">TV</option>
@@ -1609,13 +1609,13 @@
     {# New send form #}
     <div class="cs-dist-new-send" id="cs-dist-new-send">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-        <label style="font-size:.8rem;color:var(--text-muted);white-space:nowrap">Version label:</label>
+        <label style="font-size:.8rem;color:var(--text-muted);white-space:nowrap" for="cs-dist-version-input">Version label:</label>
         <input type="text" id="cs-dist-version-input"
                value="{{ cs_data.get('callsheet_version', 'v1') }}"
                oninput="csApplyVersionPrecheck()"
                title="People already sent THIS version label are auto-unchecked. Bump the label (v2, v3…) to re-send to everyone."
                style="width:90px;padding:4px 8px;font-size:.82rem" placeholder="v1">
-        <label style="font-size:.8rem;color:var(--text-muted);white-space:nowrap">Notes:</label>
+        <label style="font-size:.8rem;color:var(--text-muted);white-space:nowrap" for="cs-dist-notes-input">Notes:</label>
         <input type="text" id="cs-dist-notes-input"
                style="flex:1;min-width:140px;padding:4px 8px;font-size:.82rem" placeholder="(optional)">
       </div>
@@ -1653,16 +1653,16 @@
         {# ── Add a manual recipient (someone not on any budget line) ──────────
            Appends a checked 'manual' entry to the list above; persists on this
            sheet so it reappears next time. (User 2026-07-09.) #}
-        <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          <input type="text" id="cs-manual-name"  placeholder="Name"
-                 style="flex:1;min-width:110px;padding:4px 8px;font-size:.8rem">
-          <input type="email" id="cs-manual-email" placeholder="Email"
-                 style="flex:1.3;min-width:150px;padding:4px 8px;font-size:.8rem"
-                 onkeydown="if(event.key==='Enter'){event.preventDefault();csAddManualRecipient();}">
-          <input type="text" id="cs-manual-phone" placeholder="Phone (optional)"
-                 style="flex:1;min-width:120px;padding:4px 8px;font-size:.8rem"
-                 onkeydown="if(event.key==='Enter'){event.preventDefault();csAddManualRecipient();}">
-          <button class="btn btn-xs btn-ghost" onclick="csAddManualRecipient()"
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+          <div class="field" style="flex:1;min-width:120px"><label for="cs-manual-name">Name</label>
+            <input type="text" id="cs-manual-name" autocomplete="off" style="padding:4px 8px;font-size:.8rem"></div>
+          <div class="field" style="flex:1.3;min-width:160px"><label for="cs-manual-email">Email</label>
+            <input type="email" id="cs-manual-email" autocomplete="off" style="padding:4px 8px;font-size:.8rem"
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();csAddManualRecipient();}"></div>
+          <div class="field" style="flex:1;min-width:130px"><label for="cs-manual-phone">Phone, to text as well</label>
+            <input type="tel" id="cs-manual-phone" autocomplete="off" style="padding:4px 8px;font-size:.8rem"
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();csAddManualRecipient();}"></div>
+          <button type="button" class="btn btn-sm btn-outline cs-add-recipient" onclick="csAddManualRecipient()"
                   title="Add a recipient by email — tracked independently">+ Add recipient</button>
         </div>
         <span id="cs-manual-status" style="font-size:.72rem;color:var(--text-muted)"></span>
@@ -4016,7 +4016,7 @@ function csDistBuildRecipientList() {
         ${isManual ? `<span onclick="csRemoveManualRecipient(${p.manualIdx})" title="Remove this manual recipient" style="cursor:pointer;color:#f87171;font-weight:700;font-size:.9rem;padding:0 3px">✕</span>` : ''}
       </span>
     </div>`;
-  }).join('') : '<p style="font-size:.78rem;color:var(--text-muted)">No crew on this call sheet.</p>';
+  }).join('') : '<p style="font-size:.78rem;color:var(--text-muted)">No crew are scheduled this day. Assign people on the Schedule, or add a recipient below.</p>';
 
   // Union + Representation groups: always LISTED under their own headers, every
   // row UNCHECKED on every open (no flag pre-checks anyone). Appended after crew.

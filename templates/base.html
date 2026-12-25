@@ -4,6 +4,7 @@
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <script src="{{ url_for('static', filename='csrf.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
   <script src="{{ url_for('static', filename='fp-utils.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <script src="{{ url_for('static', filename='ui-kit.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
   <script>
     // One rule per decision (Cleanup D): the canonical lists, from the server.
     window.__FP_DOC_TYPES = {{ DOC_TYPE_LABELS | tojson }};
@@ -16,6 +17,7 @@
   <title>{% block title %}FPBudget{% endblock %}</title>
   {% include '_favicon.html' %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ APP_COMMIT }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui-kit.css') }}?v={{ APP_COMMIT | default('x') }}">
   <script>
     // Apply theme before CSS renders to prevent flash
     (function(){
