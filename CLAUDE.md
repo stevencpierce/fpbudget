@@ -316,6 +316,13 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   `app.config['JOBS_SYNC']`. Used by the bulk receipt import
   (`routes/receipt_import.py`, five lists) and the binder. Never hold a
   long loop inside a request (gunicorn timeout 120 s).
+- Call sheets have their OWN address (2026-12-24): `CALLSHEET_BASE_URL`, a
+  second custom domain on this service. Build a recipient link ONLY with
+  `_callsheet_link(token, fallback)`; `_callsheet_host_gate` serves nothing
+  else on that host and moves old links over. A recipient's page is public:
+  what its audience may not see is removed by `_callsheet_public_context`,
+  never only hidden. The send worker runs in a REQUEST context (the real
+  PDF cannot render without one).
 
 ## Splitting app.py (M1, ongoing)
 Route slices move to `routes/<name>.py` — plain modules using `@app.route` on

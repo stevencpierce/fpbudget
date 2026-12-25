@@ -746,6 +746,42 @@ def _csrf_context():
     return {"csrf_token": csrf_token}
 
 
+# ── The call sheets' own address (Steven, 2026-12-24) ────────────────────────
+# Crew, cast and clients never see the finance address. CALLSHEET_BASE_URL
+# (e.g. https://callsheets.example.com) is a second custom domain on this same
+# service. Links in texts and emails use it, and on that host ONLY the call
+# sheet pages answer: no sign-in page, no budgets. Unset = as before.
+_CALLSHEET_HOST_ENDPOINTS = {'callsheet_view_public', 'callsheet_confirm_public',
+                             'static', 'health', 'readyz'}
+
+
+def _callsheet_base_url():
+    raw = (os.getenv('CALLSHEET_BASE_URL') or '').strip().rstrip('/')
+    if raw and '://' not in raw:
+        raw = 'https://' + raw
+    return raw
+
+
+def _callsheet_link(token, fallback_base):
+    return f"{_callsheet_base_url() or (fallback_base or '').rstrip('/')}/callsheet/view/{token}"
+
+
+@app.before_request
+def _callsheet_host_gate():
+    base = _callsheet_base_url()
+    if not base:
+        return
+    on_public = (request.host or '').lower() == base.split('://', 1)[1].lower()
+    if on_public:
+        if request.endpoint not in _CALLSHEET_HOST_ENDPOINTS:
+            return Response("This link is not a call sheet. Please use the link in your "
+                            "text or email, or ask production to resend it.",
+                            status=404, mimetype='text/plain')
+    elif request.method == 'GET' and request.endpoint == 'callsheet_view_public':
+        # A link sent before the change still works, and lands on the new address.
+        return redirect(f"{base}{request.path}")
+
+
 @app.before_request
 def _csrf_protect():
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
@@ -23912,7 +23948,7 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         personal_call = t
                         break
                 call_display = personal_call or general_call or 'TBD'
-                view_url = host_url.rstrip('/') + f"/callsheet/view/{rec.confirm_token}"
+                view_url = _callsheet_link(rec.confirm_token, host_url)
                 rtype = rec.recipient_type or 'crew'
 
                 subject_tmpl = _msg_for(rtype, 'subject')
@@ -24540,6 +24576,9 @@ def _callsheet_public_context(ctx, flags):
         out['project_clients_cs'] = []
     cs = copy.deepcopy(ctx.get('cs_data') or {})
     cs.pop('audience_messages', None)
+    # The logo files sit behind the sign-in, so a recipient saw broken
+    # pictures: carry them in the page, as the PDF does.
+    out['cs_logos'] = _resolve_callsheet_logos(ctx.get('cs_data') or {}, ctx.get('project'), embed=True)
     if not flags.get('kp_contact'):
         for row in cs.get('key_personnel') or []:
             if isinstance(row, dict):

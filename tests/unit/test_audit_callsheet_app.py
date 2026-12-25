@@ -7,6 +7,8 @@ stood in for (audit 2026-12-24).
   4. opening the link counts as viewed even when the email had failed
   5. US numbers with and without the 1; other countries only with their +
 
+  6. call sheets have their own address: links use it, it serves nothing else
+
 Run: python -m pytest tests/unit/test_audit_callsheet_app.py -q --confcutdir=tests/unit -o addopts=""
 """
 import os
@@ -117,3 +119,43 @@ def test_send_view_confirm(monkeypatch):
     with app.app_context():
         st = {x.name: x.status for x in CallSheetRecipient.query.filter_by(send_id=r.get_json()["send_id"])}
     assert st["Cal Client"] == "viewed" and st["Cass Crew"] == "confirmed"
+
+
+def test_own_address(monkeypatch):
+    app = fpapp.app
+    app.config["TESTING"] = True
+    with app.app_context():
+        db.create_all()
+        p = ProjectSheet(name="CS address", status="active", stage="awarded")
+        db.session.add(p)
+        db.session.flush()
+        b = Budget(project_id=p.id, name="W", budget_mode="working", version_status="current", version_number=1)
+        db.session.add(b)
+        db.session.flush()
+        s = CallSheetSend(budget_id=b.id, date=DAY, schedule_mode="working", version_label="v1")
+        db.session.add(s)
+        db.session.flush()
+        tok = f"addr-{s.id}"
+        db.session.add(CallSheetRecipient(send_id=s.id, recipient_type="crew", name="Cass", confirm_token=tok,
+                                          status="sent"))
+        db.session.commit()
+    c = app.test_client()
+    fin, cs = "https://finance.x.test", "https://sheets.x.test"
+    path = f"/callsheet/view/{tok}"
+    # Not set: exactly as before.
+    monkeypatch.delenv("CALLSHEET_BASE_URL", raising=False)
+    assert fpapp._callsheet_link(tok, fin + "/") == fin + path
+    assert c.get(path, base_url=fin).status_code == 200
+    # Set, with or without https.
+    monkeypatch.setenv("CALLSHEET_BASE_URL", "sheets.x.test/")
+    assert fpapp._callsheet_link(tok, fin + "/") == cs + path
+    r = c.get(path, base_url=fin)                               # an old link moves over
+    assert r.status_code == 302 and r.headers["Location"] == cs + path
+    page = c.get(path, base_url=cs)
+    assert page.status_code == 200 and "finance." not in page.get_data(as_text=True)
+    assert c.get("/static/style.css", base_url=cs).status_code == 200
+    assert c.post(f"/callsheet/confirm/{tok}", base_url=cs).status_code == 200
+    for closed in ("/", "/login", "/admin", "/projects/1/budget", "/payees", "/api/v1/projects", "/nope"):
+        r = c.get(closed, base_url=cs)
+        assert r.status_code == 404 and "not a call sheet" in r.get_data(as_text=True), closed
+    assert c.get("/login", base_url=fin).status_code == 200     # finance is unchanged
