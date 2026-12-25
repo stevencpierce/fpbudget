@@ -3,6 +3,8 @@
 <head>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <script src="{{ url_for('static', filename='csrf.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <script src="{{ url_for('static', filename='ui-kit.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui-kit.css') }}?v={{ APP_COMMIT | default('x') }}">
   <script src="{{ url_for('static', filename='fp-utils.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -246,6 +248,7 @@
   <!-- Upload queue -->
   <div class="queue" id="uploadQueue"></div>
   <button class="btn-upload-all" id="btnUploadAll" disabled onclick="uploadAll()">Upload All</button>
+  <span class="why">Add a photo or file first.</span>
 
   <!-- History -->
   <div class="section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -337,7 +340,7 @@
         </div>
       {% endfor %}
     {% else %}
-      <div class="empty-history">No uploads yet for this project.</div>
+      <div class="empty-history">No uploads yet. Take a photo or choose files above, and each one is listed here with its status.</div>
     {% endif %}
   </div>
 </div>

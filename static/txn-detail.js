@@ -281,6 +281,7 @@
     if (msg) toast(msg, '', activityId);
   }
   function toast(msg, kind, activityId) {
+    if (window.FP && FP.explain && /^(err|error|bad|red)$/.test(kind || '')) msg = FP.explain(msg);
     const t = $q(D.el, '#fpd-toast');
     t.className = 'fpd-toast show' + (kind ? ' ' + kind : '');
     t.innerHTML = `<span>${esc(msg)}</span>` + (activityId && D.data && D.data.undo_bid ? `<button type="button" class="fpd-btn sm" data-fpd="undo" data-aid="${activityId}">Undo</button>` : '');

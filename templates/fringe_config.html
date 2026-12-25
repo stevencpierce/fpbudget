@@ -7,7 +7,7 @@
     <h1>Fringe Rates</h1>
     <p class="muted">The company fringe library. Per-project overrides live on each budget's Settings tab.{% if not is_admin %} Changes are made by an admin.{% endif %}</p>
   </div>
-  {% if is_admin %}<button class="btn btn-outline btn-sm" onclick="openNewFringeModal()">+ Add Fringe</button>{% endif %}
+  {% if is_admin %}<button class="btn btn-primary" onclick="openNewFringeModal()">+ Add Fringe</button>{% endif %}
 </div>
 
 {% set DEFAULT_FRINGES = ['E','N','L','U','S','I'] %}
@@ -43,7 +43,7 @@
         <form method="POST" action="{{ url_for('fringe_config_delete', fid=f.id) }}"
               style="display:inline" onsubmit="return confirm('Delete fringe {{ f.fringe_type }}?')">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="btn btn-xs btn-ghost" style="color:var(--red,#e74c3c)">Delete</button>
+          <button type="submit" class="btn btn-xs btn-remove" style="margin-left:.9rem">Delete</button>
         </form>
         {% endif %}
         {% endif %}

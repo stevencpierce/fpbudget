@@ -3,6 +3,8 @@
 <head>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <script src="{{ url_for('static', filename='csrf.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <script src="{{ url_for('static', filename='ui-kit.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui-kit.css') }}?v={{ APP_COMMIT | default('x') }}">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Docs — FP Budget</title>
@@ -110,7 +112,8 @@
       <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>
       </svg>
-      <p>No projects assigned to your account yet.</p>
+      <p class="lead">No projects yet</p>
+      <p>Ask your line producer to add you to a project. It appears here as soon as they do.</p>
     </div>
   {% endif %}
 </div>

@@ -324,6 +324,16 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   never only hidden. The send worker runs in a REQUEST context (the real
   PDF cannot render without one).
 
+- Shared page behaviour (UI pass, 2026-12-25) = `static/ui-kit.js` +
+  `static/ui-kit.css`, loaded by base.html and the standalone upload pages.
+  `window.alert` IS `FP.say` (an in-page notice, carried across a reload);
+  error text goes through `FP.explain`, which adds the next step — new error
+  text should already say what to do. Forms keep the scroll position and
+  their button says "Working…" (`data-no-busy` opts out). A disabled button
+  is followed by `<span class="why">reason</span>`. Remove / delete uses
+  `.btn-remove` + `.sep-danger`, never beside Edit. An empty list says what
+  goes there and offers the button that adds it.
+
 ## Splitting app.py (M1, ongoing)
 Route slices move to `routes/<name>.py` — plain modules using `@app.route` on
 the SAME app object (endpoint names/URLs unchanged; NO blueprints — url_for

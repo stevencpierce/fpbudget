@@ -912,6 +912,7 @@
 
   // ── Toasts (with undo through ActivityLog) ───────────────────────────
   AW.toast = function (msg, kind, opts) {
+    if (window.FP && FP.explain && /^(red|err|error)$/.test(kind || '')) msg = FP.explain(msg);
     opts = opts || {};
     const host = $('aw-toasts');
     const el = document.createElement('div');

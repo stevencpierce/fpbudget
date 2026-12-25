@@ -3,6 +3,8 @@
 <head>
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <script src="{{ url_for('static', filename='csrf.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <script src="{{ url_for('static', filename='ui-kit.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui-kit.css') }}?v={{ APP_COMMIT | default('x') }}">
   <script src="{{ url_for('static', filename='fp-utils.js') }}?v={{ APP_COMMIT | default('x') }}"></script>
   <script>
     // One rule per decision (Cleanup D): the canonical lists, from the server.
@@ -284,6 +286,7 @@
     <div class="upload-summary" id="uploadSummary" role="status" aria-live="polite"></div>
     <div class="queue" id="uploadQueue"></div>
     <button class="btn-upload-all" id="btnUploadAll" disabled onclick="uploadAll()">Upload</button>
+    <span class="why">Add a photo or file first.</span>
   {% endif %}
 
 </div>

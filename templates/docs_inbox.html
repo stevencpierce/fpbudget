@@ -175,7 +175,7 @@
    navigates anywhere in the project — the extra ← button read as odd. #}
 <div id="inbxHead">
   <h1>📥 Documents</h1>
-  <input type="search" id="inbxSearch" class="inbx-search" autocomplete="off"
+  <input type="search" aria-label="Search documents" id="inbxSearch" class="inbx-search" autocomplete="off"
          placeholder="🔍 Search vendor, filename, person, amount…">
   {# Upload right here in the inbox — opens a file picker (multi). The whole
      page is also a drag-drop target (see #inbxDropOverlay + upload JS). #}
@@ -216,13 +216,13 @@
   <div class="inbx-facet-grp"><label>Payee</label>
     <select id="inbxFacetPerson" class="inbx-fld"><option value="">All payees</option></select></div>
   <div class="inbx-facet-grp"><label>Date</label>
-    <input type="date" id="inbxFacetDateMin" class="inbx-fld">
+    <input type="date" aria-label="From date" id="inbxFacetDateMin" class="inbx-fld">
     <span style="color:var(--text-muted)">–</span>
-    <input type="date" id="inbxFacetDateMax" class="inbx-fld"></div>
+    <input type="date" aria-label="To date" id="inbxFacetDateMax" class="inbx-fld"></div>
   <div class="inbx-facet-grp"><label>Amount</label>
-    <input type="number" step="0.01" id="inbxFacetAmtMin" class="inbx-fld amt" placeholder="min">
+    <input type="number" step="0.01" aria-label="Lowest amount" id="inbxFacetAmtMin" class="inbx-fld amt" placeholder="min">
     <span style="color:var(--text-muted)">–</span>
-    <input type="number" step="0.01" id="inbxFacetAmtMax" class="inbx-fld amt" placeholder="max"></div>
+    <input type="number" step="0.01" aria-label="Highest amount" id="inbxFacetAmtMax" class="inbx-fld amt" placeholder="max"></div>
   <button type="button" id="inbxFacetClear" class="inbx-fld" style="cursor:pointer;color:var(--text-muted)">✕ Reset</button>
 </div>
 
@@ -319,12 +319,13 @@
   function money(v) { return FP.money(v, { empty: '' }); }
   var _toastT = null;
   function toast(msg, kind) {
+    if (window.FP && FP.explain && /^(err|error)$/.test(kind || '')) msg = FP.explain(msg);
     var el = $('inbxToast'); if (!el) return;
     el.textContent = msg;
     el.className = kind || '';
     el.style.display = 'block';
     if (_toastT) clearTimeout(_toastT);
-    _toastT = setTimeout(function () { el.style.display = 'none'; }, 3200);
+    _toastT = setTimeout(function () { el.style.display = 'none'; }, kind === 'err' ? 8000 : 3200);
   }
 
   // ── state ──────────────────────────────────────────────────────────────────
@@ -493,6 +494,7 @@
     rendered = 0;
     cursorId = null;
     $('inbxEmpty').style.display = filtered.length ? 'none' : 'block';
+    if (!filtered.length) $('inbxEmpty').textContent = ALL.length ? 'No documents match. Press Reset above, or choose All, to see everything.' : 'No documents yet. Drag receipts, invoices or whole folders onto the box above. Each one is read, named and filed for you.';
     $('inbxCountLine').textContent = filtered.length
       ? ('Showing ' + filtered.length.toLocaleString('en-US') + ' document' + (filtered.length !== 1 ? 's' : ''))
       : '';

@@ -223,6 +223,7 @@
   const $ = id => dlg.querySelector('#' + id);
 
   function toast(msg, kind, activityId) {
+    if (window.FP && FP.explain && /^(err|error|bad|red)$/.test(kind || '')) msg = FP.explain(msg);
     const el = document.createElement('div');
     el.className = 'rv-toast' + (kind ? ' ' + kind : ''); el.setAttribute('role', 'status');
     el.innerHTML = `<span>${esc(msg)}</span>`;
