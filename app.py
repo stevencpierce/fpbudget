@@ -3487,6 +3487,19 @@ def _notify_project_event(pid, subject, body, extra_emails=None):
     return sent
 
 
+def _sms_number(raw):
+    """A phone number as the carrier wants it (+16175550123), or None. A US
+    number may be typed with or without its leading 1; anything else needs
+    its + and country code."""
+    raw = (raw or '').strip()
+    digits = re.sub(r'\D', '', raw)
+    if raw.startswith('+'):
+        return '+' + digits if 8 <= len(digits) <= 15 else None
+    if len(digits) == 11 and digits.startswith('1'):
+        return '+' + digits
+    return '+1' + digits if len(digits) == 10 else None
+
+
 def _send_sms(to_phone, body):
     """Send SMS via Twilio — silently no-ops if not configured."""
     sid   = os.getenv('TWILIO_ACCOUNT_SID', '')
@@ -3494,13 +3507,10 @@ def _send_sms(to_phone, body):
     from_num = os.getenv('TWILIO_FROM_NUMBER', '')
     if not sid or not token or not from_num:
         return False
-    # Normalize phone: strip everything except digits and leading +
-    import re as _re
-    digits = _re.sub(r'[^\d+]', '', to_phone.strip())
+    digits = _sms_number(to_phone)
     if not digits:
+        logging.warning("SMS not sent: not a usable phone number")
         return False
-    if not digits.startswith('+'):
-        digits = '+1' + digits  # default to US
     try:
         from twilio.rest import Client as _TwilioClient
         from twilio.http.http_client import TwilioHttpClient as _TwilioHttp
@@ -23810,8 +23820,13 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
     thread. Progress is committed PER RECIPIENT (status 'sent'/'failed'), so
     the Send History reflects live state and a worker death mid-loop loses
     nothing already delivered. Was: 30 recipients = 30 sequential blocking
-    provider calls inside one web request."""
-    with flask_app.app_context():
+    provider calls inside one web request.
+
+    A REQUEST context, not only an app context: callsheet.html builds links
+    with url_for and reads the signed-in user. Without one the real sheet
+    failed to render on every send and the bare fallback PDF went out, the
+    same for every audience (audit 2026-12-24)."""
+    with flask_app.test_request_context(base_url=host_url or None):
         try:
             send = CallSheetSend.query.get(send_id)
             if send is None:
@@ -23937,7 +23952,8 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         rec.status = "sent"
                 if phone:
                     sms_lines = [
-                        f"{project.name} — Call Sheet {date_display}",
+                        # Plain hyphen: one em dash doubles the length billed.
+                        f"{project.name} - Call Sheet {date_display}",
                         f"Hi {rec.name}, your call: {call_display}",
                     ]
                     if body_tmpl:
@@ -23954,7 +23970,8 @@ def _callsheet_send_worker(flask_app, pid, bid, send_id, view_by_rec_id,
                         if rec.status == "pending":
                             rec.status = "sent"
                 # Attempted but nothing went through → visible failure.
-                if rec.status == "pending" and (email_ok is False or sms_ok is False):
+                # So is somebody with no email and no phone: they got nothing.
+                if rec.status == "pending":
                     rec.status = "failed"
                 db.session.commit()   # per-recipient progress survives crashes
         except Exception as _we:
@@ -23999,7 +24016,7 @@ def callsheet_prepare_send(pid, bid, date_str):
         schedule_mode=sched_mode,
         version_label=version_label,
         notes=data.get("notes", ""),
-        sent_by=ADMIN_EMAIL,
+        sent_by=getattr(current_user, 'email', None) or ADMIN_EMAIL,
         sent_at=datetime.utcnow(),
     )
     db.session.add(send)
@@ -24500,7 +24517,40 @@ def _build_callsheet_recipient_context(send, rec_name, rec_email, rec_type):
     cs_view, csv_flags = _callsheet_audience_flags(_resolved_view)
     ctx["cs_view"] = cs_view
     ctx["csv"] = csv_flags
+    ctx.update(_callsheet_public_context(ctx, csv_flags))
     return ctx
+
+
+# What the sheet's own scripts keep for the editor and the send panel. A
+# recipient's page is a public link: it carries none of it.
+_CS_EDITOR_ONLY = {'available_contacts': list, 'key_contacts': list, 'confirm_status': dict,
+                   'sent_versions': dict, 'project_unions_cs_json': list,
+                   'project_partners_cs_json': list, 'on_day_names': list, 'on_day_emails': list}
+
+
+def _callsheet_public_context(ctx, flags):
+    """Overrides for a recipient's page: hiding a column is not enough, the
+    page source must not hold what this audience may not see (audit
+    2026-12-24: every link carried the whole crew's phones and emails)."""
+    import copy
+    out = {k: make() for k, make in _CS_EDITOR_ONLY.items()}
+    if not flags.get('reps'):
+        out['rep_contacts'] = []
+    if not flags.get('clients'):
+        out['project_clients_cs'] = []
+    cs = copy.deepcopy(ctx.get('cs_data') or {})
+    cs.pop('audience_messages', None)
+    if not flags.get('kp_contact'):
+        for row in cs.get('key_personnel') or []:
+            if isinstance(row, dict):
+                row.pop('phone', None)
+                row.pop('email', None)
+    if not flags.get('dept_notes'):
+        cs.pop('dept_notes', None)
+    if not flags.get('background'):
+        cs.pop('extras', None)
+    out['cs_data'] = cs
+    return out
 
 
 @app.route("/callsheet/view/<token>")
@@ -24509,7 +24559,8 @@ def callsheet_view_public(token):
     rec = CallSheetRecipient.query.filter_by(confirm_token=token).first_or_404()
     if not rec.viewed_at:
         rec.viewed_at = datetime.utcnow()
-        if rec.status == "sent":
+        # They opened it, however the link reached them.
+        if rec.status != "confirmed":
             rec.status = "viewed"
         db.session.commit()
     send = CallSheetSend.query.get(rec.send_id)
