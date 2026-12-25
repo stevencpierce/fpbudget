@@ -109,7 +109,7 @@ from models import (db, User, ApiToken, ProjectAccess, ProjectSheet, Transaction
 from budget_calc import (calc_line, calc_line_from_schedule, calc_top_sheet,
                          get_fringe_configs, seed_fringes, seed_standard_template,
                          seed_catalog, seed_payroll_profiles, FP_COA_SECTIONS, DAY_TYPE_MULTIPLIERS,
-                         calc_days_ot_status, _run_payroll_calc, calc_line_detail,
+                         calc_days_ot_status, calc_line_detail, is_computed_line,
                          sync_schedule_driven_lines, SCHEDULE_LINE_DEFS, get_role_group,
                          _float as _bc_float, section_for_code as _bc_section_for_code,
                          FP_COA_NAMES)
@@ -4413,6 +4413,82 @@ def budget_poll(pid, bid):
         } if editor else None,
     })
 
+def _schedule_days_by_line(budget, line_ids=None):
+    """{budget_line_id: [ScheduleDay]} for the schedule this budget runs on —
+    the ONE rule (engine audit, 2026-12-25): rows tagged with the budget's
+    mode plus legacy rows with no mode, one row per (person, date), the
+    tagged row winning. Same as calc_top_sheet's own bucket. Screens that
+    filtered on the tag alone dropped legacy days and disagreed with the grid."""
+    mode = 'working' if budget.budget_mode in ('working', 'actual') else 'estimated'
+    q = ScheduleDay.query.filter(
+        ScheduleDay.budget_id == budget.id,
+        db.or_(ScheduleDay.schedule_mode == mode, ScheduleDay.schedule_mode.is_(None)))
+    if line_ids is not None:
+        q = q.filter(ScheduleDay.budget_line_id.in_(list(line_ids)))
+    bucket = {}
+    for d in q.all():
+        b = bucket.setdefault(d.budget_line_id, {})
+        k = (d.crew_instance or 1, d.date)
+        ex = b.get(k)
+        if ex is None or (ex.schedule_mode is None and d.schedule_mode == mode):
+            b[k] = d
+    return {lid: list(v.values()) for lid, v in bucket.items()}
+
+
+def _budget_payroll(budget):
+    """(payroll profile, week start day) — how every calc call reads them."""
+    prof = budget.payroll_profile
+    return prof, (budget.payroll_week_start if budget.payroll_week_start is not None
+                  else (prof.payroll_week_start if prof else 6))
+
+
+def _calc_lines(budget, lines, fringe_cfgs=None):
+    """{line id: calc result} with the budget's schedule AND payroll rules.
+    A screen or export that needs line totals calls THIS, never calc_line /
+    calc_line_from_schedule with its own idea of the schedule."""
+    if fringe_cfgs is None:
+        fringe_cfgs = get_fringe_configs(db.session, budget.project_id)
+    prof, pw = _budget_payroll(budget)
+    lids = [ln.id for ln in lines if ln.use_schedule]
+    sched = _schedule_days_by_line(budget, lids) if lids else {}
+    return {ln.id: (calc_line_from_schedule(ln, sched.get(ln.id, []), fringe_cfgs, prof, pw)
+                    if ln.use_schedule else calc_line(ln, fringe_cfgs))
+            for ln in lines}
+
+
+@app.route("/projects/<int:pid>/budget/<int:bid>/totals.json")
+@login_required
+def budget_totals_json(pid, bid):
+    """The computed amounts and totals of one budget, for the page to show
+    after an edit (static/budget-js/b22.js). calc_top_sheet, nothing else."""
+    b = Budget.query.filter_by(id=bid, project_id=pid).first_or_404()
+    _require_project_role(pid, 'viewer')
+    lines = BudgetLine.query.filter_by(budget_id=bid).all()
+    ts = calc_top_sheet(b, lines, get_fringe_configs(db.session, pid), {}, *_budget_payroll(b))
+    rate = float(ts["company_fee_effective_rate"] or 0) if ts["company_fee_dispersed"] else 0.0
+    excluded = set(ts["company_fee_excluded_codes"])
+
+    def _auto(amount, section, fringe=False):
+        share = 0.0 if (section in excluded or (fringe and ts["company_fee_exclude_fringes"])) \
+            else float(int(amount * rate + 0.5))
+        return {"amount": round(amount, 2), "fee": share}
+
+    auto = {"WC": _auto(ts["workers_comp_amount"], 6000),
+            "PLI": _auto(ts["production_insurance_amount"], 6000),
+            "PF": _auto(ts["payroll_fee_amount"], 6500),
+            "PCF": {"amount": 0.0 if ts["company_fee_dispersed"] else ts["company_fee"], "fee": 0.0}}
+    for sec, amt in ts["fringe_by_section"].items():
+        auto[f"FR-{sec}"] = _auto(amt, 6500, fringe=True)
+    return jsonify({
+        "mode": 'working' if b.budget_mode == 'working' else 'estimated',
+        "has_estimated": Budget.query.filter_by(project_id=pid, budget_mode='estimated').first() is not None,
+        "subtotal": ts["subtotal_estimated"], "fee": ts["company_fee"],
+        "grand": ts["grand_total_estimated"], "auto": auto, "fee_rate": rate,
+        "line_fees": {str(k): [float(v or 0), 1 if (ts["fee_line_auto"] or {}).get(k) else 0]
+                      for k, v in (ts["fee_by_line"] or {}).items()} if ts["company_fee_dispersed"] else {},
+        "fringe_total": ts["fringe_rollup_amount"], "fringe_home": ts["fringe_home_section"]})
+
+
 @app.route("/projects/<int:pid>/budget/<int:bid>/live")
 @login_required
 def budget_live(pid, bid):
@@ -4425,23 +4501,10 @@ def budget_live(pid, bid):
         profile.payroll_week_start if profile else 6)
     sched_mode = 'working' if b.budget_mode == 'working' else 'estimated'
 
-    # Bulk-load ScheduleDay rows for ALL schedule-driven lines in ONE query
-    # instead of a per-line query (was an N+1 that ran on every /live poll —
-    # every 10s, every open tab). 2026-05-29 perf fix.
-    _sched_by_line = {}
-    _sched_line_ids = [ln.id for ln in lines if ln.use_schedule]
-    if _sched_line_ids:
-        for _sd in (ScheduleDay.query
-                    .filter(ScheduleDay.budget_line_id.in_(_sched_line_ids),
-                            ScheduleDay.schedule_mode == sched_mode).all()):
-            _sched_by_line.setdefault(_sd.budget_line_id, []).append(_sd)
-
+    _calc = _calc_lines(b, lines, fringe_cfgs)     # one query, not one per line
     line_results = {}
     for ln in lines:
-        if ln.use_schedule:
-            res = calc_line_from_schedule(ln, _sched_by_line.get(ln.id, []), fringe_cfgs, profile, pw_start)
-        else:
-            res = calc_line(ln, fringe_cfgs)
+        res = _calc[ln.id]
         line_results[str(ln.id)] = {
             "subtotal":     res["subtotal"],
             "est_total":    res["est_total"],
@@ -6862,18 +6925,10 @@ def _create_budget_from_source(pid, source, new_name, new_mode, parent_bid=None,
                 db.session.flush()
             except Exception as _se:
                 logging.warning("clone sync_schedule_driven_lines failed: %s", _se)
-            _wfringe = get_fringe_configs(db.session, pid)
-            _wprofile  = b.payroll_profile
-            _wpw_start = b.payroll_week_start if b.payroll_week_start is not None else (
-                _wprofile.payroll_week_start if _wprofile else 6)
-            for _wln in BudgetLine.query.filter_by(budget_id=b.id).all():
-                if _wln.use_schedule:
-                    _wsched = ScheduleDay.query.filter_by(
-                        budget_line_id=_wln.id, schedule_mode='working').all()
-                    _wres = calc_line_from_schedule(_wln, _wsched, _wfringe, _wprofile, _wpw_start)
-                else:
-                    _wres = calc_line(_wln, _wfringe)
-                _wln.working_total = _wres['est_total']
+            _wlns = BudgetLine.query.filter_by(budget_id=b.id).all()
+            _wcalc = _calc_lines(b, _wlns)
+            for _wln in _wlns:
+                _wln.working_total = _wcalc[_wln.id]['est_total']
             b.working_initialized_at = datetime.utcnow()
     else:
         db.session.flush()
@@ -7515,8 +7570,8 @@ def pull_budget_candidates(pid, bid):
     for sl in (BudgetLine.query.filter_by(budget_id=src.id)
                .order_by(BudgetLine.account_code, BudgetLine.sort_order,
                          BudgetLine.id).all()):
-        if sl.line_tag == 'spacer':
-            continue   # spacers are positional noise — headers carry meaning
+        if sl.line_tag == 'spacer' or is_computed_line(sl):
+            continue   # computed lines work themselves out; spacers are positional noise — headers carry meaning
         # 'present' is ADVISORY only — every line is returned so the user
         # picks line by line (owner 2026-07-22: the missing-only filter hid
         # headers on real data and left nothing pullable). Lineage matches
@@ -7571,7 +7626,17 @@ def pull_budget_lines(pid, bid):
                      .group_by(BudgetLine.account_code).all()):
         _next_sort[code] = (mx or 0) + 1
     n = 0
+    _src_calc = _calc_lines(src, src_lines)
     for sl in src_lines:
+        if is_computed_line(sl):
+            continue   # fringes / auto amounts are worked out here, never copied
+        # The schedule stays behind, so the line carries what it came to:
+        # billable days, and anything above days × rate (overtime) as OT.
+        _days, _ot = sl.days, sl.est_ot
+        _r = _src_calc[sl.id]
+        if sl.is_labor and "day_count" in _r:
+            _days = _r.get("week_count", _r["day_count"])
+            _ot = round(_r["subtotal"] - float(_days or 0) * float(sl.rate or 0), 2)
         so = _next_sort.get(sl.account_code, 0)
         _next_sort[sl.account_code] = so + 1
         db.session.add(BudgetLine(
@@ -7579,11 +7644,11 @@ def pull_budget_lines(pid, bid):
             account_name=sl.account_name, description=sl.description,
             is_labor=sl.is_labor, sort_order=so,
             estimated_total=sl.estimated_total, payroll_co=sl.payroll_co,
-            quantity=sl.quantity, days=sl.days, rate=sl.rate,
-            rate_type=sl.rate_type, est_ot=sl.est_ot,
+            quantity=sl.quantity, days=_days, rate=sl.rate,
+            rate_type=sl.rate_type, est_ot=_ot,
             fringe_type=sl.fringe_type, agent_pct=sl.agent_pct,
             note=sl.note,   # headers: carries the formatting JSON through
-            days_unit=sl.days_unit, days_per_week=sl.days_per_week,
+            days_unit=('days' if _days is not sl.days and sl.rate_type != 'week' else sl.days_unit), days_per_week=sl.days_per_week,
             line_tag=(sl.line_tag if sl.line_tag == 'header' else None),
             role_group=sl.role_group, unit_rate=sl.unit_rate,
             catalog_item_id=sl.catalog_item_id,
@@ -7630,17 +7695,12 @@ def budget_compare(pid):
         profile = budget.payroll_profile
         pw = (budget.payroll_week_start if budget.payroll_week_start is not None
               else (profile.payroll_week_start if profile else 6))
-        smode = 'working' if budget.budget_mode == 'working' else 'estimated'
         rows = {}
+        _calc = _calc_lines(budget, lines, fringe_cfgs)
         for ln in lines:
             if getattr(ln, 'line_tag', None) in ('header', 'spacer'):
                 continue
-            if ln.use_schedule:
-                sched = ScheduleDay.query.filter_by(budget_line_id=ln.id,
-                                                    schedule_mode=smode).all()
-                res = calc_line_from_schedule(ln, sched, fringe_cfgs, profile, pw)
-            else:
-                res = calc_line(ln, fringe_cfgs)
+            res = _calc[ln.id]
             rows[ln.id] = (ln, round(float((res or {}).get('est_total') or 0), 2))
         ts = calc_top_sheet(budget, lines, fringe_cfgs, {}, profile, pw)
         return rows, ts
@@ -7962,7 +8022,7 @@ def budget_audit_json(pid, bid):
     budget = Budget.query.filter_by(id=bid, project_id=pid).first_or_404()
     from budget_calc import _effective_days
 
-    TOL = 0.01
+    TOL = 0.015   # a line rounds once, its parts each round: up to a cent apart
 
     def _f(x):
         try:
@@ -8236,6 +8296,11 @@ def budget_audit_json(pid, bid):
     fee_flat = _f(top_sheet.get("company_fee_flat"))
     fee_indep = round(fee_flat, 2) if fee_mode == "flat" else round(fee_base_indep * fee_pct, 2)
     engine_fee = _f(top_sheet.get("company_fee"))
+    if top_sheet.get("company_fee_dispersed"):
+        # Dispersed: the fee IS the sum of the whole-dollar shares, so check
+        # it against the shares, not pct × base (that differs by rounding).
+        fee_indep = round(sum(_f(v) for v in (top_sheet.get("fee_by_line") or {}).values())
+                          + sum(_f(v) for v in (top_sheet.get("fee_pseudo_by_sec") or {}).values()), 2)
     fee_delta = round(fee_indep - engine_fee, 2)
 
     indep_subtotal = round(sum(indep_section.values()), 2)
@@ -8713,15 +8778,9 @@ def budget_view(pid, bid):
     # One-time auto-init: stamp working_total on working budgets created before the
     # frozen-snapshot feature existed (working_initialized_at == None).
     if budget.budget_mode == 'working' and budget.working_initialized_at is None and lines:
-        _init_sm = 'working'
+        _icalc = _calc_lines(budget, lines, fringe_cfgs)
         for _ln in lines:
-            if _ln.use_schedule:
-                _isched = ScheduleDay.query.filter_by(
-                    budget_line_id=_ln.id, schedule_mode=_init_sm).all()
-                _ires = calc_line_from_schedule(_ln, _isched, fringe_cfgs, profile, pw_start)
-            else:
-                _ires = calc_line(_ln, fringe_cfgs)
-            _ln.working_total = _ires['est_total']
+            _ln.working_total = _icalc[_ln.id]['est_total']
         budget.working_initialized_at = datetime.utcnow()
         db.session.commit()
 
@@ -10692,8 +10751,10 @@ def upsert_line(pid, bid):
     # Auto-compute estimated_total for non-labor lines (rate × qty × days, less discount)
     if not ln.is_labor:
         r        = float(ln.rate or 0)
-        q        = float(ln.quantity or 1)
-        d        = float(ln.days or 1)
+        # Only a field that was never set counts as 1; a 0 is a 0 (calc_line
+        # already says so — the stored copy used to keep the old amount).
+        q        = 1.0 if ln.quantity is None else float(ln.quantity)
+        d        = 1.0 if ln.days is None else float(ln.days)
         discount = float(ln.agent_pct or 0)   # stored as fraction (0.15 = 15%)
         if "rate" in data:
             # User explicitly set the rate (including to 0) → always recompute total
@@ -10738,12 +10799,7 @@ def upsert_line(pid, bid):
         except Exception: pass
 
     fringe_cfgs = get_fringe_configs(db.session, pid)
-    if ln.use_schedule:
-        _sm = 'working' if budget.budget_mode == 'working' else 'estimated'
-        sched = ScheduleDay.query.filter_by(budget_line_id=ln.id, schedule_mode=_sm).all()
-        result = calc_line_from_schedule(ln, sched, fringe_cfgs)
-    else:
-        result = calc_line(ln, fringe_cfgs)
+    result = _calc_lines(budget, [ln], fringe_cfgs)[ln.id]
 
     resp = {"id": ln.id, **result}
     # Tell the client when this edit just paused auto-sync so it can say so
@@ -13969,8 +14025,11 @@ def export_csv(pid, bid):
         # don't render Payroll / OT / Fringe / Agent% columns if every
         # row's cell would be empty).
         rows_data = []
+        _calc = _calc_lines(budget, lines, fringe_cfgs)
         for ln in lines:
-            res = calc_line(ln, fringe_cfgs)
+            if (ln.line_tag or '') in ('header', 'spacer'):
+                continue
+            res = _calc[ln.id]
             if suppress_zeros and round(float(res["total"] or 0), 2) == 0:
                 # Keep the line if it's zero specifically because of a
                 # discount (rate * qty * days > 0 AND non-labor agent_pct
@@ -14008,7 +14067,9 @@ def export_csv(pid, bid):
             row = [ln.account_code, ln.account_name, ln.description or ""]
             if any_payroll: row.append(ln.payroll_co or '' if ln.is_labor else '')
             if any_qty:     row.append(float(ln.quantity or 0) if not ln.is_labor else '')
-            row += [float(ln.days or 0), float(ln.rate or 0)]
+            # A scheduled line shows the schedule's billable days, as the grid does.
+            row += [float(res["day_count"] if "day_count" in res else (ln.days or 0)),
+                    float(ln.rate or 0)]
             if any_ot:     row.append(float(ln.est_ot or 0) if ln.is_labor else '')
             if any_fringe: row.append(ln.fringe_type if ln.is_labor else '')
             row.append(res["subtotal"])
@@ -14017,7 +14078,7 @@ def export_csv(pid, bid):
             w.writerow(row)
     else:
         actuals_by_code = _actuals_by_section_code(pid)
-        ts = calc_top_sheet(budget, lines, fringe_cfgs, actuals_by_code)
+        ts = calc_top_sheet(budget, lines, fringe_cfgs, actuals_by_code, *_budget_payroll(budget))
 
         w.writerow(["code", "account", "estimated", "actual", "variance", "pct_used"])
         for row in ts["rows"]:
@@ -14650,14 +14711,11 @@ def _build_estimate_snapshot(project, budget, detail_mode):
     # agent_amount IS the line's discount (see calc_line); labor agent fees
     # are real charges, not discounts, so they're excluded.
     _line_res = {}
+    _calc_all = _calc_lines(budget, lines, fringe_cfgs)
     for ln in lines:
         if getattr(ln, 'line_tag', None) in ('header', 'spacer'):
             continue
-        if ln.use_schedule:
-            sched = ScheduleDay.query.filter_by(budget_line_id=ln.id, schedule_mode=sched_mode).all()
-            res = calc_line_from_schedule(ln, sched, fringe_cfgs, profile, pw_start)
-        else:
-            res = calc_line(ln, fringe_cfgs)
+        res = _calc_all[ln.id]
         _line_res[ln.id] = res
         if not ln.is_labor:
             _d = round(float((res or {}).get('agent_amount') or 0), 2)
@@ -16782,16 +16840,11 @@ def budget_levers_json(pid, bid):
                    .all())
         if flagged:
             fringe_cfgs = get_fringe_configs(db.session, pid)
-            _sm = 'working' if budget.budget_mode == 'working' else 'estimated'
+            _calc = _calc_lines(budget, flagged, fringe_cfgs)
             for ln in flagged:
                 if ln.id in claimed or not (ln.discussion_note or '').strip():
                     continue
-                if ln.use_schedule:
-                    _sched = ScheduleDay.query.filter_by(
-                        budget_line_id=ln.id, schedule_mode=_sm).all()
-                    _res = calc_line_from_schedule(ln, _sched, fringe_cfgs)
-                else:
-                    _res = calc_line(ln, fringe_cfgs)
+                _res = _calc[ln.id]
                 suggestions.append({
                     "line_id": ln.id,
                     "account_code": ln.account_code,
@@ -17168,27 +17221,16 @@ def _compute_gantt_section_totals(labor_lines, days, fringe_cfgs, profile, pw_st
     sec_totals = {}
     for ln in labor_lines:
         line_days = days_by_line.get(ln.id, [])
-        qty = _bc_float(ln.quantity, 1.0)
-        rate = _bc_float(ln.rate)
-
-        cfg        = fringe_cfgs.get(ln.fringe_type) if fringe_cfgs else None
-        ot_applies = getattr(cfg, 'ot_applies', True) if cfg else True
-
-        if line_days and profile:
-            st_b, ot_b, dt_b, _ = _run_payroll_calc(
-                rate, ln.rate_type or 'day_10', qty, line_days, profile, pw_start,
-                ot_applies=ot_applies
-            )
-        elif line_days:
-            # Flat calc (no payroll profile)
-            flat = sum(
-                _bc_float(getattr(d, 'rate_multiplier', None), 1.0) if d.day_type == 'custom'
-                else DAY_TYPE_MULTIPLIERS.get(d.day_type, 0.0)
-                for d in line_days
-            )
-            st_b, ot_b, dt_b = rate * qty * flat, 0.0, 0.0
-        else:
+        if not line_days:
             continue
+        # The SAME calc as the grid (engine audit, 2026-12-25): this panel's own
+        # copy billed a weekly rate once per DAY, pooled several people's
+        # hours into one overtime week, and dropped typed-in overtime when no
+        # payroll profile was set.
+        res = calc_line_from_schedule(ln, line_days, fringe_cfgs, profile, pw_start)
+        st_b = res.get("st_amount", res["subtotal"])
+        ot_b = res.get("ot_amount", 0.0)
+        dt_b = res.get("dt_amount", 0.0)
 
         sec = section_for_code(ln.account_code)
         if sec not in sec_totals:
@@ -18480,7 +18522,7 @@ def gantt_live(pid, bid):
     b = Budget.query.filter_by(id=bid, project_id=pid).first_or_404()
     sched_mode = 'working' if b.budget_mode == 'working' else 'estimated'
 
-    days = ScheduleDay.query.filter_by(budget_id=bid, schedule_mode=sched_mode).all()
+    days = [d for v in _schedule_days_by_line(b).values() for d in v]
     assignments = (CrewAssignment.query
                    .join(BudgetLine, CrewAssignment.budget_line_id == BudgetLine.id)
                    .filter(BudgetLine.budget_id == bid).all())
@@ -18517,7 +18559,7 @@ def gantt_totals(pid, bid):
     budget = Budget.query.filter_by(id=bid, project_id=pid).first_or_404()
     all_lines   = BudgetLine.query.filter_by(budget_id=bid).all()
     labor_lines = [ln for ln in all_lines if ln.is_labor]
-    days        = ScheduleDay.query.filter_by(budget_id=bid).all()
+    days        = [d for v in _schedule_days_by_line(budget).values() for d in v]
 
     profile  = budget.payroll_profile
     pw_start = budget.payroll_week_start if budget.payroll_week_start is not None else (
@@ -21097,8 +21139,7 @@ def line_calc_detail(pid, bid, lid):
     if not line.is_labor:
         return jsonify({"error": "Not a labor line"}), 400
 
-    _sm = 'working' if budget.budget_mode == 'working' else 'estimated'
-    sched_days  = ScheduleDay.query.filter_by(budget_id=bid, budget_line_id=lid, schedule_mode=_sm).all()
+    sched_days  = _schedule_days_by_line(budget, [lid]).get(lid, [])
     profile     = budget.payroll_profile
     pw_start    = budget.payroll_week_start if budget.payroll_week_start is not None else (
                   profile.payroll_week_start if profile else 6)
@@ -23163,15 +23204,7 @@ def assign_crew(pid, bid, lid):
     # Return calc results so the UI can refresh totals without a full reload
     fringe_cfgs = get_fringe_configs(db.session, pid)
     budget = Budget.query.get(bid)
-    if ln.use_schedule:
-        sched_mode = budget.budget_mode if budget.budget_mode == 'working' else 'estimated'
-        sched = ScheduleDay.query.filter_by(budget_line_id=ln.id, schedule_mode=sched_mode).all()
-        profile = budget.payroll_profile
-        pw_start = budget.payroll_week_start if budget.payroll_week_start is not None else (
-            profile.payroll_week_start if profile else 6)
-        res = calc_line_from_schedule(ln, sched, fringe_cfgs, profile, pw_start)
-    else:
-        res = calc_line(ln, fringe_cfgs)
+    res = _calc_lines(budget, [ln], fringe_cfgs)[ln.id]
     default_rate      = float(cm.default_rate)      if cid and cm and cm.default_rate      else None
     default_rate_type = cm.default_rate_type or 'day_10' if cid and cm and cm.default_rate else None
     default_fringe    = cm.default_fringe if cid and cm else None
@@ -26156,6 +26189,14 @@ def _copy_budget_lines(source_id, dest_id, link_source=False):
             schedule_labels=ln.schedule_labels,
             po_id=ln.po_id,
             catalog_item_id=ln.catalog_item_id,
+            # Engine audit 2026-12-25: a hand-set fee share is part of the
+            # total, so a copy without it did not match its source; the
+            # department / kind is what makes a computed line that line; the
+            # talking point is a note, and notes stay.
+            fee_disperse_amount=ln.fee_disperse_amount,
+            fringe_for_section=ln.fringe_for_section,
+            auto_kind=ln.auto_kind,
+            discussion_note=ln.discussion_note,
         )
         db.session.add(new_ln)
         db.session.flush()  # get new_ln.id
@@ -26352,6 +26393,9 @@ def _copy_schedule_days(source_bid, dest_bid, line_id_map, dest_mode=None):
                 rental_co=td.rental_co,
                 pickup_at=td.pickup_at, return_at=td.return_at,
                 pickup_location=td.pickup_location,
+                dropoff_location=td.dropoff_location,
+                contact_phone=td.contact_phone,
+                self_report=td.self_report, route=td.route,
                 miles=td.miles,
             ))
 

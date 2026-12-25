@@ -334,6 +334,19 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   `.btn-remove` + `.sep-danger`, never beside Edit. An empty list says what
   goes there and offers the button that adds it.
 
+- Budget amounts outside the budget page (engine audit, 2026-12-25): any route
+  or export that needs line amounts calls `_calc_lines(budget, lines)` —
+  schedule days (`_schedule_days_by_line`: the budget's own mode plus legacy
+  untagged days) and the payroll profile's overtime rules
+  (`_budget_payroll`) included. Never `calc_line` without a schedule, never a
+  private copy: 7 of 18 live budgets had a line CSV that disagreed with the
+  screen. `tests/unit/test_budget_engine_app.py` compares every output.
+- Totals after an edit: the page shows `/projects/<pid>/budget/<bid>/
+  totals.json` (`calc_top_sheet`), painted by `static/budget-js/b22.js`; the
+  page's own sums are only the first, instant guess.
+- In a template that extends base.html nothing after the last `endblock` is
+  rendered (`tests/unit/test_template_blocks.py` guards it).
+
 ## Splitting app.py (M1, ongoing)
 Route slices move to `routes/<name>.py` — plain modules using `@app.route` on
 the SAME app object (endpoint names/URLs unchanged; NO blueprints — url_for

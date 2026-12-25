@@ -1371,7 +1371,7 @@
   {% macro _auto_row(sec_code, suffix, label, amount, actual, fee_share, edit_js, line_id, title, row_id='', orphan=false, counted=true) -%}
         <tr class="line-row auto-calc-line" style="background:var(--bg-2,#f7f7f9){% if edit_js %};cursor:context-menu{% endif %}{% if orphan %};outline:1px dashed #e0a13a{% endif %}"
             {% if row_id %}id="{{ row_id }}"{% endif %}
-            data-auto-amount="{{ (amount | float) if counted else 0 }}" {% if line_id %}data-line-id="{{ line_id }}"{% endif %}
+            data-auto-key="{{ suffix }}" data-auto-amount="{{ (amount | float) if counted else 0 }}" {% if line_id %}data-line-id="{{ line_id }}"{% endif %}
             {% if edit_js %}oncontextmenu="{{ edit_js }}"{% endif %}
             title="{{ title }}">
           <td class="col-desc" style="font-style:italic;color:var(--text-muted)">
@@ -7191,9 +7191,9 @@ function feeLineAmt(row, base) {
   const chip = row.querySelector('.fee-chip');
   if (!chip) return 0;
   if (chip.dataset.auto === '0') return parseFloat(chip.dataset.amt) || 0;
-  let b = base;
-  if (_FLOAT_EXCLUDE_FRINGES) b -= parseFloat(row.dataset.fringe || 0);
-  const amt = Math.max(0, Math.round(b * _FEE_EFF_RATE));
+  // `base` is the line's own total; fringes have sat in 6500 since Phase 4
+  // (Nov 2026), so taking them off here again made every share too small.
+  const amt = Math.max(0, Math.round(base * _FEE_EFF_RATE));
   chip.dataset.amt = amt;
   const v = chip.querySelector('.fee-chip-val');
   if (v) v.textContent = fmtCurrency(amt);
@@ -7649,8 +7649,8 @@ const _AUTO_PAYROLL_FEE   = {{ top_sheet.payroll_fee_amount  | float }};
 // Per-line dispersal (2026-09-04): rate auto chip shares are computed at
 // (company pct, or flat ÷ eligible base), and the fixed rounded shares the
 // server gave the auto-injected WC / PI / Payroll Fee amounts.
-const _FEE_EFF_RATE     = {{ top_sheet.company_fee_effective_rate | default(0) | float }};
-const _FEE_PSEUDO_TOTAL = {{ (top_sheet.fee_pseudo_by_sec or {}).values() | sum }};
+let _FEE_EFF_RATE       = {{ top_sheet.company_fee_effective_rate | default(0) | float }};
+let _FEE_PSEUDO_TOTAL   = {{ (top_sheet.fee_pseudo_by_sec or {}).values() | sum }};
 
 function updateFloatBar() {
   // In Actual view the float bar shows "Actual Spend" = sum of
@@ -11664,15 +11664,9 @@ __BJ["b18_PIDm"] = {{ project.id }}, BIDm = {{ budget.id }};
 
 <script src="{{ url_for('static', filename='budget-js/b19.js') }}?v={{ APP_COMMIT }}"></script>
 
-{% endblock %}
-
-{# ── Budget-as-home-base wiring (user 2026-07-20): the Actual column amount on
-   every line opens that line's Ledger (inspect); the ledger footer's
-   ⚖ Reconcile jumps to the repair view. Delegated listener + a thin wrapper
-   around openLineLedger to remember the current line. Runs after every other
-   script block so all openers exist. #}
-<style>
-  td.line-actual[data-acell-line]{cursor:pointer}
-  td.line-actual[data-acell-line]:hover{text-decoration:underline;text-decoration-style:dotted;background:rgba(139,180,255,.07)}
-</style>
+{# b20: which line's ledger is open. b22: totals after an edit. Both must stay
+   INSIDE this block: anything after the last endblock is never rendered. #}
 <script src="{{ url_for('static', filename='budget-js/b20.js') }}?v={{ APP_COMMIT }}"></script>
+<script>window.__FP_TOTALS_URL = {{ url_for('budget_totals_json', pid=project.id, bid=budget.id) | tojson }};</script>
+<script src="{{ url_for('static', filename='budget-js/b22.js') }}?v={{ APP_COMMIT }}"></script>
+{% endblock %}

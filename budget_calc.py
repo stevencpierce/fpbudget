@@ -1716,7 +1716,7 @@ def calc_line_detail(line, schedule_days, fringe_configs, payroll_profile=None, 
     from collections import defaultdict
 
     rate      = _float(line.rate)
-    qty       = _float(line.quantity, 1.0)
+    qty       = 1.0 if line.is_labor else _float(line.quantity, 1.0)
     rate_type = line.rate_type or 'day_10'
     hours_pd  = RATE_TYPE_HOURS.get(rate_type)
 
@@ -1751,22 +1751,29 @@ def calc_line_detail(line, schedule_days, fringe_configs, payroll_profile=None, 
             st_h = ot_h = dt_h = 0.0
             for d in by_week[wk]:
                 if d.day_type in ('work', 'travel'):
-                    total_h = hours_pd + _float(getattr(d, 'est_ot_hours', None), 0.0)
+                    ot_added = _float(getattr(d, 'est_ot_hours', None), 0.0)
+                    total_h = hours_pd + ot_added
                     wk_work[wk] += 1
                     is7 = (seventh == 'ot_all' and wk_work[wk] == 7)
                     if is7:
                         d_st, d_ot, d_dt = 0.0, min(total_h, 8.0), max(0.0, total_h - 8.0)
                     else:
-                        d_st, d_ot, d_dt = calc_day_labor_hours(total_h, daily_st, daily_dt)
+                        # Typed-in overtime is paid as overtime (see
+                        # _run_payroll_calc); only base hours are split.
+                        d_st, d_ot, d_dt = calc_day_labor_hours(hours_pd, daily_st, daily_dt)
                         if weekly_st is not None:
                             rem = max(0.0, float(weekly_st) - wk_accum[wk])
                             if d_st > rem:
                                 d_ot += d_st - rem
                                 d_st  = rem
                             wk_accum[wk] += d_st
+                        d_ot += ot_added
                 else:
-                    m = DAY_TYPE_MULTIPLIERS.get(d.day_type, 0.5)
+                    m = (_float(d.rate_multiplier, 1.0) if d.day_type == 'custom'
+                         else DAY_TYPE_MULTIPLIERS.get(d.day_type, 0.0))
                     d_st, d_ot, d_dt = hours_pd * m, 0.0, 0.0
+                    if m > 0 and d.day_type != 'kill_fee':
+                        d_ot = _float(getattr(d, 'est_ot_hours', None), 0.0)
                 st_h += d_st
                 ot_h += d_ot
                 dt_h += d_dt
