@@ -241,3 +241,20 @@ def test_every_tab_a_viewer_sees_opens(world):
     assert r.status_code == 403 and "have access to this page" in r.get_data(as_text=True)
     r = w.c.get(f"/projects/{w.p.id}/actuals", headers={"Accept": "*/*", "Sec-Fetch-Mode": "cors"})
     assert r.status_code == 403 and "Back to Projects" not in r.get_data(as_text=True)
+
+
+def test_only_an_owner_wraps(world, monkeypatch):
+    w = world
+    from routes import receipt_register as rr
+    started = []
+    monkeypatch.setattr(rr, "start_wrap", lambda *a, **k: started.append(1))
+    ProjectAccess.query.filter_by(project_id=w.p.id, user_id=w.vw.id).first().role = "editor"
+    db.session.commit()
+    w.login(w.vw)
+    for body in ({}, {"force": "1"}):
+        r = w.c.post(f"/projects/{w.p.id}/wrap", headers=H, data=body)
+        assert r.status_code == 302 and not started
+    page = w.c.get(f"/projects/{w.p.id}/wrap-review").get_data(as_text=True)
+    assert "Only the project" in page and "Wrap project</button>" not in page
+    w.login(w.ed)
+    assert "Wrap project</button>" in w.c.get(f"/projects/{w.p.id}/wrap-review").get_data(as_text=True)

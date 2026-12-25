@@ -6148,6 +6148,7 @@ def project_wrap_review(pid):
         logging.exception("[wrap review] file status failed for pid=%s", pid)
         db.session.rollback()
         data["rename_waiting"], data["wrap_job"] = 0, None
+    data["can_wrap"] = _user_project_role(pid) == 'owner'
     return render_template("wrap_review.html", **data)
 
 
@@ -6244,8 +6245,12 @@ def project_wrap(pid):
     name, checks each file is where its row says, writes the wrap file
     log, and only then files the Wrap Book and moves the folder. A file
     that could not be renamed or found stops the wrap and is listed on
-    the wrap review ("Wrap anyway" is a person's click)."""
+    the wrap review ("Wrap anyway" is a person's click). A project owner or
+    an admin only (Steven, 2026-12-24); editors keep the review page."""
     p = ProjectSheet.query.get_or_404(pid)
+    if _user_project_role(pid) != 'owner':
+        flash("Only the project's owner or an admin can wrap it.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
     # The backup rule (2026-12-04): a coded charge with no receipt, invoice
     # or written reason ("Needs backup", red) blocks wrap. Refunds and
     # credits with no backup (yellow) do not.
