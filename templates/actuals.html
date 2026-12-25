@@ -96,6 +96,12 @@
   .aw-crumbs .sep { color: var(--border); }
   .aw-crumbs .proj { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; }
   .aw-crumbs .here { font-weight: 600; }
+  .aw-head.slim { height: 44px; }
+  @media (max-width: 700px) {
+    .aw-head.slim { height: auto; flex-wrap: wrap; gap: 6px 12px; padding-top: 8px; padding-bottom: 8px; }
+    .aw-head.slim .aw-head-right { flex-wrap: wrap; gap: 8px; }
+    .aw-head.slim .aw-status { flex: 1 1 100%; }
+  }
   .aw-head-right { display: flex; align-items: center; gap: 12px; }
   .aw-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
   .aw-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
@@ -557,7 +563,7 @@
   {% include "_project_nav.html" %}
   {% endwith %}
   </div>
-  <header class="aw-head" style="height:44px">
+  <header class="aw-head slim">
     <div class="aw-crumbs"><span class="here">Actuals</span><span class="proj">{{ project.name }}</span></div>
     <div class="aw-head-right">
       <span class="aw-status" id="aw-syncstatus"><span class="aw-dot off" id="aw-syncdot" aria-hidden="true"></span><span id="aw-synctext">Loading</span></span>

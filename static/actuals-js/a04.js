@@ -278,12 +278,12 @@
         await AW.load({ keepFocus: true }); renderReview();
       } catch (x) { b.disabled = false; AW.toast(x.message || 'Could not update', 'red'); }
     } else if (act === 'approve-all-strong') {
-      const tids = pairs().filter(t => t.receipt_suggestion.strong).map(t => t.id);
-      if (!tids.length) return;
+      const seen = pairs().filter(t => t.receipt_suggestion.strong).map(t => ({ tid: t.id, doc_id: t.receipt_suggestion.doc_id }));
+      if (!seen.length) return;
       b.disabled = true;
       try {
-        const r = await AW.post(`/projects/${PID}/actuals/matches/confirm-bulk`, { tids });
-        AW.toast(`${r.confirmed || 0} strong match${r.confirmed === 1 ? '' : 'es'} approved${r.failed ? ', ' + r.failed + ' failed' : ''}`, '');
+        const r = await AW.post(`/projects/${PID}/actuals/matches/confirm-bulk`, { pairs: seen });
+        AW.toast(`${r.confirmed || 0} strong match${r.confirmed === 1 ? '' : 'es'} approved${r.changed ? ', ' + r.changed + ' changed since you looked, check again' : ''}${r.failed ? ', ' + r.failed + ' failed' : ''}`, '');
         await AW.load({ keepFocus: true }); renderReview();
       } catch (x) { AW.toast(x.message || 'Could not approve', 'red'); }
       finally { b.disabled = false; }

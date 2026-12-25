@@ -7,7 +7,7 @@ delete") belong to the live project (313), whose charges sit under Needs
 backup. This tool:
 
   Preview  lists the folder: how many files, how many this project already
-           holds (same original filename), how many it would import. Nothing
+           holds (same name and size), how many it would import. Nothing
            is written.
   Run      imports the next batch (default 6 files; the page repeats until
            the folder is done): each file is downloaded and goes through
@@ -31,6 +31,7 @@ another project's folder.
 Module pattern: routes/__init__.py (plain @app.route on the same app,
 imported at the bottom of app.py).
 """
+import hashlib
 import logging
 import mimetypes
 from datetime import date, datetime
@@ -63,27 +64,64 @@ def _project(pid):
     return p, None
 
 
-def _have_names(pid):
-    names = set()
-    for o, f in (db.session.query(DocUpload.original_filename, DocUpload.filed_filename)
-                 .filter(DocUpload.project_id == pid).all()):
-        for nm in (o, f):
-            if nm:
-                names.add(nm.strip().lower())
-    return names
+class _OnFile:
+    """What this project already holds, for "already on file" (audit
+    2026-12-24). A name alone proves nothing: two folders each have an
+    IMG_0001.jpg. A file is on file when a live document has the same name
+    AND the same size (checked before download), or the same bytes (checked
+    after download, before the scanner is paid to read it again). Deleted
+    documents never count."""
+
+    def __init__(self, pid):
+        self.by_name, self.by_hash = {}, {}
+        q = (db.session.query(DocUpload.id, DocUpload.original_filename, DocUpload.filed_filename,
+                              DocUpload.file_size, DocUpload.file_hash)
+             .filter(DocUpload.project_id == pid, DocUpload.deleted_at.is_(None),
+                     db.or_(DocUpload.status.is_(None),
+                            DocUpload.status.notin_(('deleted', 'error'))))
+             .order_by(DocUpload.id))
+        for i, o, f, size, h in q.all():
+            for nm in (o, f):
+                if nm and size:
+                    self.by_name.setdefault((nm.strip().lower(), int(size)), i)
+            if h:
+                self.by_hash.setdefault(h, i)
+
+    @staticmethod
+    def _key(e):
+        return (e.name or '').strip().lower(), int(getattr(e, 'size', 0) or 0)
+
+    def named(self, e):
+        return self.by_name.get(self._key(e))
+
+    def same_bytes(self, content):
+        return self.by_hash.get(hashlib.sha256(content).hexdigest())
+
+    def add(self, e, content, doc_id):
+        self.by_name[self._key(e)] = doc_id
+        self.by_hash[hashlib.sha256(content).hexdigest()] = doc_id
+
+
+# FPBudget's own holding folders inside a project: copies a person already
+# judged duplicates, and the untouched originals behind filed documents.
+_OWN_FOLDERS = ('/_duplicates/', '/_source_archive/')
 
 
 def _listing(src):
     """Every receipt-type file under `src`, in path order, plus why others
     were skipped. Refuses on an incomplete listing."""
     status = {}
-    files, skipped = [], {'not a receipt type': 0, 'too large': 0, 'empty': 0}
+    files, skipped = [], {'not a receipt type': 0, 'too large': 0, 'empty': 0,
+                          'in a duplicates or archive folder': 0}
     for e in core._walk_dbx_files(core._dbx_client(), src, status=status):
         nm = (e.name or '')
         if nm.lower() in SKIP_NAMES or nm.startswith('.'):
             continue
         ext = nm.rsplit('.', 1)[-1].lower() if '.' in nm else ''
-        if ext not in RECEIPT_EXTS:
+        rel = (e.path_lower or e.path_display or '').lower()[len(src.rstrip('/')):]
+        if any(f in rel for f in _OWN_FOLDERS):
+            skipped['in a duplicates or archive folder'] += 1
+        elif ext not in RECEIPT_EXTS:
             skipped['not a receipt type'] += 1
         elif not getattr(e, 'size', 0):
             skipped['empty'] += 1
@@ -150,8 +188,8 @@ def receipt_import_preview():
         files, skipped = _listing(src)
     except Exception as e:
         return jsonify({'error': f'Could not list {src}: {e}'}), 502
-    have = _have_names(p.id)
-    new = [e for e in files if e.name.strip().lower() not in have]
+    have = _OnFile(p.id)
+    new = [e for e in files if not have.named(e)]
     return jsonify({
         'project': p.name, 'source_path': src, 'files': len(files),
         'already_here': len(files) - len(new), 'to_import': len(new),
@@ -182,9 +220,9 @@ def receipt_import_run():
         files, _ = _listing(src)
     except Exception as e:
         return jsonify({'error': f'Could not list {src}: {e}'}), 502
-    have = _have_names(p.id)
+    have = _OnFile(p.id)
     todo = [e for e in files if (e.path_lower or '').lower() > after
-            and e.name.strip().lower() not in have]
+            and not have.named(e)]
     batch, rest = todo[:limit], todo[limit:]
     dbx = core._dbx_client()
     out = []
@@ -193,9 +231,16 @@ def receipt_import_run():
         row = {'name': e.name}
         try:
             _md, resp = dbx.files_download(e.path_display)
-            ctype = mimetypes.guess_type(e.name)[0] or 'application/octet-stream'
-            payload, code = core._ingest_document_bytes(p.id, p, e.name, ctype, resp.content,
-                                                        uploader=current_user)
+            content = resp.content
+            same = have.same_bytes(content)
+            if same:
+                payload, code = {'status': 'already', 'upload_id': same}, 200
+            else:
+                ctype = mimetypes.guess_type(e.name)[0] or 'application/octet-stream'
+                payload, code = core._ingest_document_bytes(p.id, p, e.name, ctype, content,
+                                                            uploader=current_user)
+                if payload.get('upload_id'):
+                    have.add(e, content, payload['upload_id'])
             row.update(status=payload.get('status') or ('error' if code >= 400 else 'ok'),
                        upload_id=payload.get('upload_id'),
                        error=payload.get('error'))
@@ -250,17 +295,6 @@ LISTS = (('strong', 'Strong matches'), ('look', 'Needs a look'), ('no_charge', '
          ('on_file', 'Already on file'), ('unreadable', 'Could not read'))
 
 
-def _name_index(pid):
-    """lower-cased file name → doc id, for "already on file"."""
-    idx = {}
-    for i, o, f in (db.session.query(DocUpload.id, DocUpload.original_filename, DocUpload.filed_filename)
-                    .filter(DocUpload.project_id == pid).all()):
-        for nm in (o, f):
-            if nm:
-                idx.setdefault(nm.strip().lower(), i)
-    return idx
-
-
 @jobs.handler(JOB_KIND)
 def _run_import(job):
     import actuals
@@ -283,26 +317,31 @@ def _run_import(job):
                 skipped[k] = skipped.get(k, 0) + v
         todo.extend(files)
     prog.update(phase='reading', total=len(todo), skipped=skipped)
-    names = _name_index(pid)
+    on_file = _OnFile(pid)
     dbx = core._dbx_client()
     for e in todo:
         path = (e.path_lower or e.path_display or '').lower()
         if path in seen:
             continue
         row = {'name': e.name, 'path': path}
-        have = names.get((e.name or '').strip().lower())
+        have = on_file.named(e)
         if have:
             row.update(status='already', upload_id=have)
         else:
             try:
                 _md, resp = dbx.files_download(e.path_display)
-                ctype = mimetypes.guess_type(e.name)[0] or 'application/octet-stream'
-                payload, code = core._ingest_document_bytes(pid, p, e.name, ctype, resp.content,
-                                                            uploader=user)
+                content = resp.content
+                same = on_file.same_bytes(content)
+                if same:
+                    payload, code = {'status': 'already', 'upload_id': same}, 200
+                else:
+                    ctype = mimetypes.guess_type(e.name)[0] or 'application/octet-stream'
+                    payload, code = core._ingest_document_bytes(pid, p, e.name, ctype, content,
+                                                                uploader=user)
                 row.update(status=payload.get('status') or ('error' if code >= 400 else 'ok'),
                            upload_id=payload.get('upload_id'), error=payload.get('error'))
                 if payload.get('upload_id'):
-                    names[(e.name or '').strip().lower()] = payload['upload_id']
+                    on_file.add(e, content, payload['upload_id'])
             except Exception as ex:
                 db.session.rollback()
                 row.update(status='error', error=f'{type(ex).__name__}: {ex}'[:300])

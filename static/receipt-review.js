@@ -244,11 +244,13 @@
     setTimeout(() => el.remove(), activityId ? 9000 : 4200);
   }
 
-  function keysLegend(dup) {
+  function keysLegend(dup, boxes) {
+    // A key that would do nothing is not offered: 1 / 2 / 3 only when the scan has positions.
+    boxes = boxes || {};
     const k = (a, b) => `<span class="rv-key"><kbd>${a}</kbd>${b}</span>`;
     $('rv-keys').innerHTML = dup
       ? k('+', '') + k('−', 'zoom') + k('0', 'fit') + k('B', 'brighten') + k('R', 'rotate') + k('Esc', 'close')
-      : k('+', '') + k('−', 'zoom') + k('0', 'fit') + k('1', 'vendor') + k('2', 'amount') + k('3', 'date') + k('B', 'brighten') + k('R', 'rotate')
+      : k('+', '') + k('−', 'zoom') + k('0', 'fit') + (boxes.vendor ? k('1', 'vendor') : '') + (boxes.amount ? k('2', 'amount') : '') + (boxes.date ? k('3', 'date') : '') + k('B', 'brighten') + k('R', 'rotate')
         + k('M', 'confirm') + k('N', 'not a match') + k('←', '') + k('→', 'previous / next') + k('Esc', 'close');
   }
 
@@ -288,6 +290,7 @@
 
   function render() {
     const d = R.data, doc = d.doc, boxes = doc.boxes || {}, conflict = doc.conflict || null;
+    keysLegend(false, boxes);
     const field = (n, key, label, val) => {
       const has = !!boxes[key];
       return `<${has ? 'button type="button"' : 'div'} class="rv-field${has ? ' can' : ''}" ${has ? `data-rv="field" data-field="${key}" title="Show it on the image (${n})"` : ''}>

@@ -53,6 +53,16 @@
                 border:1px solid var(--border); object-fit:cover; display:block; }
   .inbx-thumb-pdf { display:flex; align-items:center; justify-content:center; font-size:24px; color:#8fb4ff; }
   .inbx-main { flex:1; min-width:0; }
+  /* iPad and phone: the row wraps, so the vendor and file name are never
+     squeezed to nothing and the actions never run off the screen. */
+  @media (max-width:1180px) {
+    .inbx-row { flex-wrap:wrap; }
+    .inbx-main { flex:1 1 calc(100% - 200px); }
+    .inbx-zone { max-width:100%; flex-wrap:wrap; min-width:0; }
+    .inbx-why[style*="hidden"], .inbx-arrow { display:none; }
+    .inbx-btn-match { min-height:36px; }
+  }
+  @media (max-width:700px) { .inbx-zone { flex:1 1 100%; } .inbx-sugg { max-width:100%; } }
   .inbx-fn { font-size:13.5px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .inbx-meta { font-size:11.5px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
   .inbx-zone { flex:0 0 auto; display:flex; align-items:center; gap:8px; max-width:420px; }

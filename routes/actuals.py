@@ -2904,11 +2904,21 @@ def actuals_confirm_matches_bulk(pid):
         minc = 0.0
     tids = body.get('tids')
     tidset = set(tids) if isinstance(tids, list) else None
+    # What the person SAW: {charge id: receipt id}. A re-match can put another
+    # receipt on the charge between the screen and the click — that pair was
+    # never approved, so it is skipped and counted (audit 2026-12-24).
+    seen_docs = {}
+    if isinstance(body.get('pairs'), list):
+        try:
+            seen_docs = {int(p['tid']): int(p['doc_id']) for p in body['pairs']}
+        except (KeyError, TypeError, ValueError):
+            return jsonify({"error": "pairs must be a list of {tid, doc_id}"}), 400
+        tidset = set(seen_docs)
     rows = (Transaction.query
             .filter_by(project_id=pid, match_status='suggested')
             .filter(Transaction.doc_upload_id.isnot(None)).all())
     from actuals import confirm_match, reading_conflict
-    confirmed, failed, held = 0, 0, 0
+    confirmed, failed, held, changed, activity_ids = 0, 0, 0, 0, []
     _docs = {d.id: d for d in DocUpload.query.filter(
         DocUpload.id.in_([t.doc_upload_id for t in rows] or [-1])).all()}
     for t in rows:
@@ -2921,23 +2931,38 @@ def actuals_confirm_matches_bulk(pid):
         if reading_conflict(_docs.get(t.doc_upload_id)):
             held += 1
             continue
+        if seen_docs and seen_docs.get(t.id) != t.doc_upload_id:
+            changed += 1
+            continue
+        _tid = t.id
         try:
-            confirm_match(t.id)
+            # One activity row PER CHARGE, with the same snapshot a single
+            # Confirm writes, so each is undone on its own charge. (One row
+            # keyed on the project id used to make Undo unlink the charge
+            # whose id happened to equal the project's.)
+            _before = _link_undo_before(t, t.doc_upload_id)
+            _doc_id, _label = t.doc_upload_id, (t.vendor or f'Txn #{t.id}')[:80]
+            _amt = float(t.amount or 0)
+            confirm_match(_tid)
             confirmed += 1
         except Exception as e:
             failed += 1
             db.session.rollback()
-            logging.warning(f"[bulk-confirm] txn {t.id}: {e}")
+            logging.warning(f"[bulk-confirm] txn {_tid}: {e}")
+            continue
+        try:
+            _act = _log_activity(action='update', entity_type='transaction_match',
+                                 entity_id=_tid, entity_label=_label, project_id=pid,
+                                 before=_before,
+                                 after={'match_status': 'confirmed', 'doc_upload_id': _doc_id},
+                                 note=f'Confirmed match (bulk): {_label} ${_amt:,.2f}')
+            if _act is not None:
+                activity_ids.append(_act.id)
+        except Exception:
+            pass
     logging.info(f"[bulk-confirm] pid={pid} min_conf={minc}: {confirmed} confirmed, {failed} failed")
-    try:
-        _log_activity(action='update', entity_type='transaction_match',
-                      entity_id=pid, entity_label=f'Project #{pid}', project_id=pid,
-                      after={'confirmed': confirmed},
-                      note=f'Bulk-confirmed {confirmed} match{"es" if confirmed != 1 else ""}'
-                           + (f' (>= {int(minc*100)}% confidence)' if minc else ''))
-    except Exception:
-        pass
-    return jsonify({"ok": True, "confirmed": confirmed, "failed": failed, "held": held})
+    return jsonify({"ok": True, "confirmed": confirmed, "failed": failed, "held": held,
+                    "changed": changed, "activity_ids": activity_ids})
 
 
 @app.route("/projects/<int:pid>/actuals/matches/dismiss-bulk", methods=["POST"])
@@ -3079,6 +3104,14 @@ def actuals_link_existing_doc(pid, tid):
     doc = DocUpload.query.filter_by(id=doc_id, project_id=pid).first()
     if not doc:
         return jsonify({"error": "DocUpload not found in this project"}), 404
+    # File name and scan disagree: a person says which is right first — the
+    # same refusal as confirm-match and confirm-bulk (audit 2026-12-24).
+    from actuals import reading_conflict as _rc_link
+    _conf = _rc_link(doc)
+    if _conf:
+        return jsonify({"error": "The file name and the scan disagree on this receipt. "
+                                 "Open the receipt and choose which is right first.",
+                        "reading_conflict": _conf, "doc_id": doc.id}), 409
 
     _undo_before = _link_undo_before(txn, doc.id)
     # Attaching a receipt claims the charge for this project (company ledger).

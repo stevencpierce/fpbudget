@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}No access — FPBudget{% endblock %}
+{% block content %}
+<div style="text-align:center;padding:4rem 1rem">
+  <h1 style="font-size:1.6rem;margin-bottom:.5rem">You don't have access to this page</h1>
+  <p style="color:var(--text-muted);margin-bottom:2rem">You are signed in as {{ current_user.email }}. Ask the project's owner to add you or change your role.</p>
+  <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back to Projects</a>
+</div>
+{% endblock %}

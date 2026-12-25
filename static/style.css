@@ -6344,7 +6344,7 @@ tr.line-row.discussion-row { background: color-mix(in srgb, var(--accent) 6%, tr
 .fpd-toast.show { display: flex; }
 .fpd-toast.red { box-shadow: inset 3px 0 0 var(--red), 0 8px 24px rgba(0,0,0,.25); }
 .fpd-toast .fpd-btn { background: transparent; color: inherit; border-color: color-mix(in srgb, var(--bg-2) 40%, transparent); }
-dialog.fpd-newline { border: 0; border-radius: 12px; padding: 0; background: var(--bg-2); color: var(--text); box-shadow: 0 24px 64px rgba(0,0,0,.28); }
+dialog.fpd-newline { margin: auto; border: 0; border-radius: 12px; padding: 0; background: var(--bg-2); color: var(--text); box-shadow: 0 24px 64px rgba(0,0,0,.28); }
 dialog.fpd-newline::backdrop { background: rgba(26,29,46,.45); }
 .fpd-nl { display: flex; flex-direction: column; gap: 12px; padding: 20px 22px; width: min(420px, calc(100vw - 48px)); font-size: 13px; }
 .fpd-nl h3 { margin: 0; font-size: 16px; }
@@ -6423,7 +6423,7 @@ dialog.fpd-newline::backdrop { background: rgba(26,29,46,.45); }
 
 /* ═══ Receipt review pop-up + image viewer (static/receipt-review.js,
        Receipts Build Handoff 2026-12-04) ═══ */
-dialog.rv { width: min(1480px, 97vw); height: min(940px, 94vh); max-width: none; max-height: none; padding: 0; border: 1px solid var(--border);
+dialog.rv { width: min(1480px, 97vw); height: min(940px, 94vh); max-width: none; max-height: none; margin: auto; padding: 0; border: 1px solid var(--border);
   border-radius: 12px; background: var(--bg-2); color: var(--text); overflow: hidden; }
 dialog.rv::backdrop { background: rgba(0,0,0,.62); }
 .rv-shell { display: flex; flex-direction: column; height: 100%; position: relative; }
@@ -6527,4 +6527,16 @@ button.rv-field.can:hover { background: var(--bg-3); }
   dialog.rv.dup .rv-main { grid-template-rows: minmax(0, 30%) minmax(0, 30%) minmax(0, 1fr); }
   .rv-view { border-right: 0; border-bottom: 1px solid var(--border); }
   .rv-keys { display: none; }
+}
+
+/* ═══ Phone width: the page never scrolls sideways (audit 2026-12-24) ═══
+   The top links ran past the right edge on every screen. They now sit on
+   their own row and scroll on their own, like the project tabs. */
+@media (max-width: 700px) {
+  .navbar { flex-wrap: wrap; padding: .5rem 1rem; row-gap: .35rem; }
+  .nav-links { flex: 1 1 100%; min-width: 0; overflow-x: auto; gap: 1.1rem; scrollbar-width: none; }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links > * { flex: 0 0 auto; white-space: nowrap; }
+  .nav-links a { padding: .4rem 0; }
+  .nav-dropdown .dropdown-menu { position: fixed; left: 1rem; right: 1rem; }
 }

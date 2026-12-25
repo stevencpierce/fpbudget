@@ -111,7 +111,8 @@ def ctx(request):
         db.session.add_all([live, est])
         db.session.flush()
         db.session.add(DocUpload(project_id=live.id, uploader_id=admin.id, r2_key="k-import-1",
-                                 original_filename="Already Here.pdf", status="done"))
+                                 original_filename="Already Here.pdf", status="done",
+                                 file_size=100))
         db.session.commit()
         S.update(admin=admin.id, plain=plain.id, live=live.id, est=est.id)
     c = app.test_client()

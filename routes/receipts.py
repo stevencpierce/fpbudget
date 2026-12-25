@@ -254,6 +254,9 @@ def receipt_counts(rows):
             strong += 1
     c["all"] = len(rows)
     c["strong"] = strong
+    # File name and scan disagree and nobody has said which is right — linked
+    # receipts too, or nobody is ever asked (219 on Cliburn 2025, Dec 2026).
+    c["needs_answer"] = sum(1 for r in rows if r.get("conflict"))
     return c
 
 

@@ -2021,6 +2021,37 @@ def _amounts_in_name(nm):
     return out
 
 
+_CAMERA_NAME_RE = re.compile(r'^(img|dsc|dscn|pxl|photo|image|scan|screenshot|whatsapp)', re.I)
+
+
+def _different_invoice_numbers(num_a, name_a, num_b, name_b):
+    """True when two invoices plainly carry different invoice numbers: the
+    numbers the scan read, else the long number typed into each file name
+    ("2026266 - ESR Mix Ep103" / "2026267 - ESR Mix Ep104"). Camera and
+    scanner names say nothing (two photos of one bill), and dates and
+    amounts are not invoice numbers. False when either side is unknown."""
+    def key(n):
+        return re.sub(r'[^a-z0-9]', '', str(n or '').lower()).lstrip('0')
+
+    def tokens(nm):
+        stem = os.path.splitext(nm or '')[0]
+        if not stem or _CAMERA_NAME_RE.match(stem):
+            return set()
+        stem = _AMOUNT_TOKEN_RE.sub(' ', stem)
+        stem = re.sub(r'(?<!\d)20\d{2}[-_.]\d{2}[-_.]\d{2}(?!\d)', ' ', stem)
+        out = set()
+        for m in re.findall(r'(?<!\d)\d{5,}(?!\d)', stem):
+            if not (len(m) in (6, 8) and _date_in_name(m)):
+                out.add(m.lstrip('0'))
+        return out
+
+    a, b = key(num_a), key(num_b)
+    if a and b:
+        return a != b
+    ta, tb = tokens(name_a), tokens(name_b)
+    return bool(ta and tb and not (ta & tb))
+
+
 _NAME_ISO_DATE_RE = re.compile(r'(?<!\d)(20\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)')
 _NAME_LEAD_DATE_RE = re.compile(r'^(20\d{2}|\d{2})(\d{2})(\d{2})(?=[ _\-.]|$)')
 
@@ -6176,9 +6207,12 @@ def project_wrap(pid):
         from routes.receipts import needs_backup_counts
         _red = needs_backup_counts(pid).get('red', 0)
     except Exception:
+        # Fail CLOSED (audit 2026-12-24): an unanswered check is not a pass.
         logging.exception("[wrap] backup check failed for pid=%s", pid)
         db.session.rollback()
-        _red = 0
+        flash("The backup check could not run, so nothing was wrapped. "
+              "Try again; if it keeps happening, send Claude this message.", "error")
+        return redirect(url_for("project_wrap_review", pid=pid))
     if _red:
         flash(f"{_red} charge{'s' if _red != 1 else ''} still need{'s' if _red == 1 else ''} backup. "
               "Attach a receipt or invoice, or write the reason, then wrap.", "error")
@@ -6524,6 +6558,13 @@ def admin_import_dropbox():
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────
+
+@app.route("/projects/<int:pid>")
+@login_required
+def project_home(pid):
+    """The address a person types or shortens to: open the project."""
+    return redirect(url_for("project_budget_redirect", pid=pid))
+
 
 @app.route("/projects/<int:pid>/budget")
 @login_required
@@ -20548,6 +20589,11 @@ def activity_undo(pid, bid, aid):
         # Only the Dropbox re-link (Maintenance → Re-link documents, 2026-11-04)
         # is undoable on a document so far: it logs the old path in `before`.
         return jsonify({"ok": False, "error": "Undo isn't supported for this action yet"}), 400
+    if row.entity_type == 'transaction_match' and '"confirmed":' in (row.after_json or ''):
+        # A bulk confirm logged before 2026-12-24 carries the PROJECT id, not a
+        # charge id: undoing it would unlink an unrelated charge.
+        return jsonify({"ok": False, "error": "This was a bulk approval. Undo each match "
+                                              "from its own charge."}), 400
 
     # Visibility check — user must be allowed to see this row to undo it.
     # Scoped by budget OR project, like the lookup above: transaction /
@@ -32454,6 +32500,12 @@ def _ingest_document_bytes(pid, project, filename, content_type, data, uploader=
                               and _nd_sim(vendor_name, _nd.vendor) >= 0.55)
                 _name_ok = (filename and _nd.original_filename
                             and filename.strip().lower() == _nd.original_filename.strip().lower())
+                # Two invoices with different invoice numbers are two bills,
+                # whatever the amount and date (Gramercy Post, 2026-12-11).
+                if (result.get("doc_type") == 'invoice' and _nd.category == 'invoice'
+                        and _different_invoice_numbers(doc_number, filename,
+                                                       _nd.doc_number, _nd.original_filename)):
+                    continue
                 if (_dates_ok and _vendor_ok) or (_name_ok and (_dates_ok or _vendor_ok)):
                     duplicate_of = _nd
                     logging.info(f"[dedupe] near-duplicate flag: new '{filename}' "
@@ -34590,12 +34642,19 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
                      .filter(db.or_(Transaction.budget_line_id.isnot(None),
                                     Transaction.account_code.isnot(None)))
                      .first())
-        # Electronic charges (bank/CSV) currently matched to THIS copy — the
-        # user must decide whether to unlink them or re-point them to the kept
-        # original before we bury this copy. (User 2026-06-17.)
+        # Real charges backed by THIS copy — matched to it, or holding it as
+        # extra backup (expense_evidence) — the user must decide whether to
+        # unlink them or re-point them to the kept original before we bury
+        # this copy. (User 2026-06-17; evidence rows and reconciled / hand-
+        # typed charges counted since the 2026-12-24 audit.)
+        from models import ExpenseEvidence as _EvD
+        _ev_tids = [r[0] for r in db.session.query(_EvD.transaction_id)
+                    .filter(_EvD.doc_upload_id == upload.id).all()]
         _linked_charges = (Transaction.query
-                           .filter(Transaction.doc_upload_id == upload.id,
-                                   Transaction.source.in_(('qbo_sync', 'csv_import')))
+                           .filter(db.or_(Transaction.doc_upload_id == upload.id,
+                                          Transaction.id.in_(_ev_tids or [-1])),
+                                   db.or_(Transaction.source.is_(None),
+                                          Transaction.source != 'doc_upload'))
                            .all())
         # The canonical copy of this set (same bytes, not itself a duplicate) —
         # the target for "re-point the charge to the original".
@@ -34637,8 +34696,16 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
         transferred = 0
         if force and link_mode == 'transfer' and keeper and _linked_charges:
             for c in _linked_charges:
-                c.doc_upload_id = keeper.id          # canonical copy now backs this charge
+                if c.doc_upload_id == upload.id:
+                    c.doc_upload_id = keeper.id      # canonical copy now backs this charge
+                _has = _EvD.query.filter_by(transaction_id=c.id, doc_upload_id=keeper.id).first()
+                for _e in _EvD.query.filter_by(transaction_id=c.id, doc_upload_id=upload.id).all():
+                    if _has is None:
+                        _e.doc_upload_id, _has = keeper.id, _e
+                    else:
+                        db.session.delete(_e)
                 transferred += 1
+            db.session.flush()
             # The kept copy's own phantom ledger row is now superseded by the
             # real charge — drop it so the spend isn't double-counted.
             try:
@@ -34675,6 +34742,9 @@ def _apply_dup_resolution(upload, action, force=False, link_mode=None):
             _delete_evidence_for_txns([r[0] for r in db.session.query(Transaction.id)
                                        .filter_by(doc_upload_id=upload.id, source='doc_upload').all()])
             Transaction.query.filter_by(doc_upload_id=upload.id, source='doc_upload').delete(synchronize_session=False)
+            # A buried copy backs nothing: a charge that still held it would
+            # stay green and pass the wrap gate with its file in _DUPLICATES.
+            _EvD.query.filter_by(doc_upload_id=upload.id).delete(synchronize_session=False)
             # Any electronic txn that was tentatively paired to this now-duplicate
             # receipt is unlinked (not deleted) so it returns to the unmatched pile.
             Transaction.query.filter_by(doc_upload_id=upload.id).update(
@@ -39119,6 +39189,17 @@ def debug_budget_calc_trace(bid):
 @app.errorhandler(404)
 def page_not_found(e):
     return render_template("404.html"), 404
+
+
+@app.errorhandler(403)
+def page_forbidden(e):
+    """A person opening a page gets words and a way back; a script's request
+    keeps the plain answer it already handles."""
+    if (request.method == 'GET' and current_user.is_authenticated
+            and request.headers.get('Sec-Fetch-Mode', 'navigate') == 'navigate'
+            and 'text/html' in (request.headers.get('Accept') or '')):
+        return render_template("403.html"), 403
+    return e
 
 
 # ── Global 500 handler — traceback + error-ref ────────────────────────────────

@@ -81,7 +81,8 @@
     {{ _pane_tab('budget', 'working', 'Budget') }}
     {{ _page_tab('schedule', _sched_href, 'Schedule') }}
     {{ _pane_tab('people', 'contacts', 'People') }}
-    {{ _page_tab('actuals', url_for('actuals_workspace_page', pid=_pid), 'Actuals') }}
+    {# The Actuals workspace is editor-or-better: never a tab that answers Forbidden. #}
+    {% if _role != 'viewer' %}{{ _page_tab('actuals', url_for('actuals_workspace_page', pid=_pid), 'Actuals') }}{% endif %}
     {{ _page_tab('docs', url_for('docs_inbox_page', pid=_pid), 'Docs') }}
     <div class="tab-more-wrap">
       <button type="button" class="tab-btn tab-more-btn" id="tab-more-btn" aria-haspopup="menu" aria-expanded="false">

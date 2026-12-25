@@ -21,12 +21,12 @@
   const J = window.__AJ || {};
   const RV = { data: null, loading: false, error: null, filter: 'to_review', q: '', sel: new Set(), last: null };
   try { const f = new URLSearchParams(location.search).get('show'); if (f) RV.filter = f; } catch (e) { /* default */ }
-  const CHIPS = [['to_review', 'To review'], ['no_charge', 'No charge'], ['duplicate', 'Duplicate'], ['linked', 'Linked'], ['all', 'All']];
+  const CHIPS = [['to_review', 'To review'], ['needs_answer', 'Needs your answer'], ['no_charge', 'No charge'], ['duplicate', 'Duplicate'], ['linked', 'Linked'], ['all', 'All']];
 
   function rows() {
     const all = (RV.data && RV.data.receipts) || [];
     const q = RV.q.trim().toLowerCase();
-    return all.filter(r => (RV.filter === 'all' || r.status === RV.filter)
+    return all.filter(r => (RV.filter === 'all' || (RV.filter === 'needs_answer' ? !!r.conflict : r.status === RV.filter))
       && (!q || [r.vendor, r.name, r.original_name, r.number, r.amount != null ? r.amount.toFixed(2) : '', r.date].join(' ').toLowerCase().includes(q)));
   }
   const approvable = r => r.status === 'to_review' && r.best && !r.conflict;
@@ -45,7 +45,7 @@
   }
 
   function statusChip(r) {
-    if (r.status === 'linked') return `<span class="aw-flag green">Linked</span>`;
+    if (r.status === 'linked' && !r.conflict) return `<span class="aw-flag green">Linked</span>`;
     if (r.status === 'duplicate') return `<button type="button" class="aw-flag yellow linky" data-ract="compare" data-doc="${r.doc_id}" title="Compare the two photos">Duplicate</button>`;
     if (r.conflict) return `<span class="aw-flag yellow" title="The file name and the scan disagree">Which is right?</span>`;
     if (r.status === 'to_review') return r.best && r.best.strong ? `<span class="aw-flag green">Strong match</span>` : `<span class="aw-flag yellow">Needs a look</span>`;
@@ -89,7 +89,7 @@
       </div>`;
     if (RV.error) h += `<p class="aw-empty" style="color:var(--red)">${esc(RV.error)}</p>`;
     else if (!RV.data) h += `<p class="aw-empty">Loading</p>`;
-    else if (!list.length) h += `<p class="aw-empty">${({ to_review: 'Nothing to review. Receipts with a suggested charge show here.', no_charge: 'Every receipt has a charge or a suggestion.', duplicate: 'No duplicates waiting.', linked: 'No receipt is linked yet.', all: 'No receipts yet. Upload some, or import a folder.' })[RV.filter] || 'Nothing here.'}</p>`;
+    else if (!list.length) h += `<p class="aw-empty">${({ to_review: 'Nothing to review. Receipts with a suggested charge show here.', needs_answer: 'Every file name agrees with its scan, or you have said which is right.', no_charge: 'Every receipt has a charge or a suggestion.', duplicate: 'No duplicates waiting.', linked: 'No receipt is linked yet.', all: 'No receipts yet. Upload some, or import a folder.' })[RV.filter] || 'Nothing here.'}</p>`;
     else {
       h += `<div class="rc-table" role="table" aria-label="Receipts">
         <div class="rc-row rc-head" role="row"><span></span><span>No.</span><span>Receipt</span><span class="right">Amount</span><span>Date</span><span>Best match</span><span>Status</span><span></span></div>`
@@ -102,7 +102,7 @@
           <span class="num muted">${esc(shortDate(r.date))}</span>
           <span class="rc-bestc">${bestCell(r)}</span>
           <span>${statusChip(r)}</span>
-          <span class="rc-act"><button type="button" class="aw-btn sm" data-ract="open" data-doc="${r.doc_id}">${r.status === 'linked' ? 'View' : 'Review'}</button></span>
+          <span class="rc-act"><button type="button" class="aw-btn sm" data-ract="open" data-doc="${r.doc_id}">${r.status === 'linked' && !r.conflict ? 'View' : 'Review'}</button></span>
         </div>`).join('') + `</div>`;
     }
     host.innerHTML = h;
@@ -147,13 +147,13 @@
       if (act === 'sel-none') { RV.sel.clear(); paint(); return; }
       if (act === 'approve') {
         const by = new Map(((RV.data && RV.data.receipts) || []).map(r => [r.doc_id, r]));
-        const tids = Array.from(RV.sel).map(id => by.get(id)).filter(r => r && approvable(r)).map(r => r.best.id);
+        const tids = Array.from(RV.sel).map(id => by.get(id)).filter(r => r && approvable(r)).map(r => ({ tid: r.best.id, doc_id: r.doc_id }));
         if (!tids.length) return;
         if (!window.confirm(`Link ${tids.length} receipt${tids.length === 1 ? '' : 's'} to ${tids.length === 1 ? 'its charge' : 'their charges'}? You can undo each from the charge.`)) return;
         b.disabled = true;
         try {
-          const r = await AW.post(`/projects/${PID}/actuals/matches/confirm-bulk`, { tids });
-          AW.toast(`${r.confirmed || 0} approved${r.held ? ' · ' + r.held + ' held for "Which is right?"' : ''}${r.failed ? ' · ' + r.failed + ' failed' : ''}`, r.failed ? 'red' : '');
+          const r = await AW.post(`/projects/${PID}/actuals/matches/confirm-bulk`, { pairs: tids });
+          AW.toast(`${r.confirmed || 0} approved${r.held ? ' · ' + r.held + ' held for "Which is right?"' : ''}${r.changed ? ' · ' + r.changed + ' changed since you looked, check again' : ''}${r.failed ? ' · ' + r.failed + ' failed' : ''}`, r.failed ? 'red' : '');
           RV.sel.clear();
           await Promise.all([load(true), AW.load({ keepFocus: true })]);
         } catch (x) { b.disabled = false; AW.toast(x.message || 'Could not approve', 'red'); }
