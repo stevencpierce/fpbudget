@@ -23,13 +23,16 @@
   try { const f = new URLSearchParams(location.search).get('show'); if (f) RV.filter = f; } catch (e) { /* default */ }
   const CHIPS = [['to_review', 'To review'], ['needs_answer', 'Needs your answer'], ['no_charge', 'No charge'], ['duplicate', 'Duplicate'], ['linked', 'Linked'], ['all', 'All']];
 
+  // Proof of payment filed as a purchase order (or an estimate): nothing
+  // offers it as a match until it is a receipt. The chip shows only then.
+  const chips = () => (((RV.data || {}).counts || {}).misfiled ? CHIPS.slice(0, 2).concat([['misfiled', 'Filed as something else']], CHIPS.slice(2)) : CHIPS);
   function rows() {
-    const all = (RV.data && RV.data.receipts) || [];
+    const all = RV.filter === 'misfiled' ? (RV.data && RV.data.misfiled) || [] : (RV.data && RV.data.receipts) || [];
     const q = RV.q.trim().toLowerCase();
     return all.filter(r => (RV.filter === 'all' || (RV.filter === 'needs_answer' ? !!r.conflict : r.status === RV.filter))
       && (!q || [r.vendor, r.name, r.original_name, r.number, r.amount != null ? r.amount.toFixed(2) : '', r.date].join(' ').toLowerCase().includes(q)));
   }
-  const approvable = r => r.status === 'to_review' && r.best && !r.conflict;
+  const approvable = r => (r.status === 'to_review' && r.best && !r.conflict) || r.status === 'misfiled';
   const strongRows = () => ((RV.data && RV.data.receipts) || []).filter(r => r.status === 'to_review' && r.best && r.best.strong);
 
   async function load(quiet) {
@@ -39,12 +42,14 @@
     try { RV.data = await AW.get(`/projects/${PID}/actuals/receipts.json`); }
     catch (e) { RV.error = e.message || String(e); }
     finally { RV.loading = false; }
-    const have = new Set(((RV.data && RV.data.receipts) || []).filter(approvable).map(r => r.doc_id));
+    if (RV.filter === 'misfiled' && !((RV.data || {}).misfiled || []).length) RV.filter = 'to_review';
+    const have = new Set(((RV.data && RV.data.receipts) || []).concat((RV.data && RV.data.misfiled) || []).filter(approvable).map(r => r.doc_id));
     RV.sel.forEach(id => { if (!have.has(id)) RV.sel.delete(id); });
     if (S.view === 'receipts') paint();
   }
 
   function statusChip(r) {
+    if (r.status === 'misfiled') return `<span class="aw-flag yellow" title="It reads as proof of payment">${esc(({ purchase_order: 'Purchase order', estimate: 'Estimate', quote: 'Quote' })[r.category] || 'Other')}</span>`;
     if (r.status === 'linked' && !r.conflict) return `<span class="aw-flag green">Linked</span>`;
     if (r.status === 'duplicate') return `<button type="button" class="aw-flag yellow linky" data-ract="compare" data-doc="${r.doc_id}" title="Compare the two photos">Duplicate</button>`;
     if (r.conflict) return `<span class="aw-flag yellow" title="The file name and the scan disagree">Which is right?</span>`;
@@ -53,7 +58,7 @@
   }
   function bestCell(r) {
     const b = r.status === 'linked' ? (r.linked || [])[0] : r.best;
-    if (!b) return '<span class="muted">—</span>';
+    if (!b) return r.combo ? `<span class="rc-best"><span class="ell">${r.combo} charges add up to it</span></span>` : '<span class="muted">—</span>';
     const pct = b.confidence != null ? ' · ' + Math.round(b.confidence * 100) + '%' : '';
     return `<span class="rc-best"><span class="ell">${esc(b.vendor)} · ${money(b.amount)}</span>
       <span class="ell muted">${esc(shortDate(b.date))}${b.funding ? ' · ' + esc(b.funding) : ''}${pct}${b.line ? ' · ' + esc(b.line) : ''}</span></span>`;
@@ -78,18 +83,20 @@
         <input type="file" id="rc-file" class="vis-hidden" multiple accept="image/*,.pdf,application/pdf,.heic,.heif" tabindex="-1" aria-hidden="true">
       </div>
       <div class="rc-bar">
-        <div class="rc-chips" role="group" aria-label="Filter receipts">${CHIPS.map(([k, label]) =>
+        <div class="rc-chips" role="group" aria-label="Filter receipts">${chips().map(([k, label]) =>
           `<button type="button" class="rc-chip${RV.filter === k ? ' on' : ''}" data-ract="filter" data-f="${k}" aria-pressed="${RV.filter === k}">${label} <span class="num">${c[k] != null ? c[k] : 0}</span></button>`).join('')}</div>
         <input type="search" id="rc-q" placeholder="Search vendor, file, number, amount" value="${esc(RV.q)}" autocomplete="off">
         ${canApprove.length ? `<span class="rc-bulk">
           <button type="button" class="aw-btn sm" data-ract="sel-all">Select all</button>
           <button type="button" class="aw-btn sm" data-ract="sel-none" ${RV.sel.size ? '' : 'disabled'}>Deselect all</button>
           <span class="muted num" aria-live="polite">${RV.sel.size} of ${canApprove.length} selected</span>
-          <button type="button" class="aw-btn sm primary" data-ract="approve" ${RV.sel.size ? '' : 'disabled'}>Approve ${RV.sel.size || ''} selected</button></span>` : ''}
+          ${RV.filter === 'misfiled'
+            ? `<button type="button" class="aw-btn sm primary" data-ract="refile" ${RV.sel.size ? '' : 'disabled'}>File ${RV.sel.size || ''} as receipt${RV.sel.size === 1 ? '' : 's'}</button>`
+            : `<button type="button" class="aw-btn sm primary" data-ract="approve" ${RV.sel.size ? '' : 'disabled'}>Approve ${RV.sel.size || ''} selected</button>`}</span>` : ''}
       </div>`;
     if (RV.error) h += `<p class="aw-empty" style="color:var(--red)">${esc(RV.error)}</p>`;
     else if (!RV.data) h += `<p class="aw-empty">Loading</p>`;
-    else if (!list.length) h += `<p class="aw-empty">${({ to_review: 'Nothing to review. Receipts with a suggested charge show here.', needs_answer: 'Every file name agrees with its scan, or you have said which is right.', no_charge: 'Every receipt has a charge or a suggestion.', duplicate: 'No duplicates waiting.', linked: 'No receipt is linked yet.', all: 'No receipts yet. Upload some, or import a folder.' })[RV.filter] || 'Nothing here.'}</p>`;
+    else if (!list.length) h += `<p class="aw-empty">${({ to_review: 'Nothing to review. Receipts with a suggested charge show here.', needs_answer: 'Every file name agrees with its scan, or you have said which is right.', no_charge: 'Every receipt has a charge or a suggestion.', misfiled: 'Nothing is filed in the wrong place.', duplicate: 'No duplicates waiting.', linked: 'No receipt is linked yet.', all: 'No receipts yet. Upload some, or import a folder.' })[RV.filter] || 'Nothing here.'}</p>`;
     else {
       h += `<div class="rc-table" role="table" aria-label="Receipts">
         <div class="rc-row rc-head" role="row"><span></span><span>No.</span><span>Receipt</span><span class="right">Amount</span><span>Date</span><span>Best match</span><span>Status</span><span></span></div>`
@@ -107,6 +114,22 @@
     }
     host.innerHTML = h;
     hint.innerHTML = 'Click a receipt to review it against its charge · <kbd>M</kbd> confirms · <kbd>N</kbd> not a match · <kbd>←</kbd> <kbd>→</kbd> previous / next';
+  }
+
+  // Each through the document editor's own save, which moves the Dropbox
+  // file and logs it; then the matcher looks for their charges.
+  async function refile(btn) {
+    const list = rows().filter(r => RV.sel.has(r.doc_id));
+    if (!list.length || !window.confirm(`File ${list.length} document${list.length === 1 ? '' : 's'} as receipts? Each file moves to the receipts folder in Dropbox.`)) return;
+    let ok = 0, bad = 0;
+    for (const r of list) {
+      btn.disabled = true; btn.textContent = `Filing ${ok + bad + 1} of ${list.length}`;
+      try { await AW.post(`/docs/upload/${r.doc_id}/update`, { category: r.should_be }); ok++; } catch (x) { bad++; }
+    }
+    try { await AW.post(`/projects/${PID}/actuals/receipts/outcome.json`, { upload_ids: list.map(r => r.doc_id) }); } catch (x) { /* suggestions refresh at the next sync */ }
+    AW.toast(`${ok} filed as receipts${bad ? ` · ${bad} could not be filed, still listed` : ''}`, bad ? 'red' : '');
+    RV.sel.clear();
+    await Promise.all([load(true), AW.load({ keepFocus: true })]);
   }
 
   function openReview(docId, list) {
@@ -131,7 +154,8 @@
     if (b) {
       const act = b.dataset.ract;
       if (act === 'upload') { $('rc-file').click(); return; }
-      if (act === 'filter') { RV.filter = b.dataset.f; RV.last = null; paint(); return; }
+      if (act === 'filter') { RV.filter = b.dataset.f; RV.last = null; RV.sel.clear(); paint(); return; }
+      if (act === 'refile') { refile(b); return; }
       if (act === 'review-strong') { const s = strongRows(); if (s.length) openReview(s[0].doc_id, s); return; }
       if (act === 'compare') { e.stopPropagation(); FPReview.compare({ pid: PID, budgetId: AW.BID, doc: +b.dataset.doc, onChange: () => { load(true); AW.load({ keepFocus: true }); } }); return; }
       if (act === 'open') { openReview(+b.dataset.doc); return; }

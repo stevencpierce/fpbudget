@@ -24,7 +24,7 @@ from types import SimpleNamespace as NS
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from actuals import (  # noqa: E402
-    score_match, rank_candidates, suggest_pairs, MATCH_SUGGEST_MIN, MATCH_STRONG_MIN,
+    score_match, rank_candidates, suggest_pairs, MATCH_SUGGEST_MIN, is_strong_pair, is_suggestion, merchant_key,
     is_duplicate_twin, find_duplicate_groups, pick_keeper, dup_group_key,
     duplicate_delete_mode, merge_duplicate_into, txn_snapshot, qbo_deletion_action,
     compute_row_flags, VOIDED_IN_QBO_REASON,
@@ -50,43 +50,64 @@ def test_exact_same_day_same_vendor_is_a_strong_suggestion():
     assert r[0]["strong"] is True
 
 
-def test_tip_range_scores_0_7_on_amount_with_reason():
+def test_tip_is_strong_only_with_the_same_vendor_and_day():
     s = score_match(charge(amount=104.00), receipt(amount=88.44))   # +17.6%, restaurant / ride tip
-    assert s["amount_score"] == 0.7
-    assert 'tip?' in s["reasons"]
-    assert s["confidence"] >= MATCH_STRONG_MIN        # 0.35 + 0.3 + 0.2 + card
+    assert 0.55 <= s["amount_score"] < 0.6 and 'tip?' in s["reasons"] and is_strong_pair(s)
+    assert not is_strong_pair(score_match(charge(amount=104.00, vendor='Uber'), receipt(amount=88.44)))
     s2 = score_match(charge(amount=88.44), receipt(amount=104.00))   # charge BELOW the receipt: not a tip
     assert s2 is None or 'tip?' not in s2["reasons"]
 
 
 def test_within_five_dollars_either_way_is_a_candidate_and_beyond_is_not():
-    assert score_match(charge(amount=90.00), receipt(amount=88.44))["amount_score"] == 0.7
-    assert score_match(charge(amount=84.00), receipt(amount=88.44))["amount_score"] == 0.7
+    assert score_match(charge(amount=84.00), receipt(amount=88.44))["amount_score"] == 0.4
     assert score_match(charge(amount=120.00), receipt(amount=88.44)) is None
+    assert score_match(charge(amount=7.00), receipt(amount=3.02)) is None      # $5 is not "near" on a $3 coffee
 
 
-def test_posted_later_within_three_days_scores_0_8():
-    s = score_match(charge(date_='2026-09-30'), receipt(date_=date(2026, 9, 28)))
-    assert s["date_score"] == 0.8 and 'posted later' in s["reasons"]
-    s7 = score_match(charge(date_='2026-10-04'), receipt(date_=date(2026, 9, 28)))
-    assert s7["date_score"] == 0.5
-    s9 = score_match(charge(date_='2026-10-08'), receipt(date_=date(2026, 9, 28)))
-    assert s9["date_score"] == 0.0
+def test_a_charge_posts_after_the_purchase_not_before():
+    after = score_match(charge(date_='2026-09-30'), receipt(date_=date(2026, 9, 28)))
+    before = score_match(charge(date_='2026-09-26'), receipt(date_=date(2026, 9, 28)))
+    assert 'posted later' in after["reasons"] and after["date_score"] == 0.95
+    assert 'posted earlier' in before["reasons"] and before["date_score"] == 0.7
+    late = [score_match(charge(date_=d), receipt(date_=date(2026, 9, 28)))["date_score"]
+            for d in ('2026-10-04', '2026-10-08', '2026-11-01', '2026-12-20')]
+    assert late == [0.75, 0.5, 0.3, 0.0]
 
 
-def test_wrong_vendor_is_a_suggestion_but_not_strong():
-    s = score_match(charge(vendor='FEDEX OFFICE', card=None), receipt(vendor='Lyft', card=None))
-    assert s["vendor_score"] == 0.2 and 'different vendor' in s["reasons"]
-    assert MATCH_SUGGEST_MIN <= s["confidence"] < MATCH_STRONG_MIN
-    r = rank_candidates(charge(vendor='FEDEX OFFICE', card=None), [receipt(vendor='Lyft', card=None)])
-    assert r and r[0]["strong"] is False
+def test_exact_amount_with_another_name_is_strong_unless_the_amount_is_round():
+    c, d = charge(vendor='FEDEX OFFICE', card=None), receipt(vendor='Lyft', card=None)
+    s = score_match(c, d)
+    assert s["vendor_score"] == 0.0 and 'different vendor' in s["reasons"] and is_suggestion(s)
+    assert rank_candidates(c, [d])[0]["strong"] is True                        # $88.44 on the day
+    c20, d20 = charge(vendor='FEDEX OFFICE', amount=20, card=None), receipt(vendor='Lyft', amount=20, card=None)
+    r = rank_candidates(c20, [d20])
+    assert r and r[0]["strong"] is False                                       # $20.00 proves nothing
 
 
-def test_vendor_token_overlap_scores_0_6():
+def test_merchant_names_as_banks_write_them():
+    for raw in ('Amzn Mktp US*2K3', 'AMAZON MKTPLACE PMTS', 'Amazon.com*AB12', 'Amazon'):
+        assert merchant_key(raw) == 'amazon'
+    assert merchant_key('Federal Express') == merchant_key('FedEx') == 'fedex'
+    assert merchant_key('UBER *EATS') == 'uber eats' and merchant_key('UBER *TRIP') == 'uber'
+    assert merchant_key('FSP*EMPIRE CLS') == 'empire cls'
+    assert merchant_key('(no vendor in workbook)') == merchant_key('Intuit') == merchant_key(None) == ''
+
+
+def test_vendor_words_and_the_bank_memo():
     s = score_match(charge(vendor='SQ *CASA VIDEO LLC'), receipt(vendor='Casa Video Rentals'))
-    assert s["vendor_score"] in (0.6, 1.0)        # key equal or overlapping words
+    assert s["vendor_score"] == 0.8
     s2 = score_match(charge(vendor='Seaport Garage LLC'), receipt(vendor='Parking — Seaport'))
-    assert s2["vendor_score"] == 0.6
+    assert s2["vendor_score"] == 0.5
+    m = score_match(charge(vendor='PayPal', memo='IND ID:IONOS INC'), receipt(vendor='IONOS Inc.'))
+    assert m["vendor_score"] == 0.8 and 'vendor named in the bank memo' in m["reasons"]
+
+
+def test_foreign_currency_receipt_allows_for_the_cards_rate():
+    c = charge(amount=42.76, vendor='SIGNIRIA')
+    s = score_match(c, receipt(amount=42.00, vendor='Signiria', original_currency='EUR'))
+    assert s["amount_score"] == 0.9 and is_strong_pair(s)
+    big = dict(amount=1040, vendor='Hotel X')
+    assert score_match(charge(**big), receipt(amount=1000, vendor='Hotel X', original_currency='GBP'))["amount_score"] == 0.9
 
 
 def test_two_equal_candidates_means_none_strong():
@@ -97,21 +118,26 @@ def test_two_equal_candidates_means_none_strong():
     assert not any(x["strong"] for x in r)
 
 
-def test_strong_needs_a_runner_up_gap_of_0_2():
+def test_a_close_rival_means_not_strong():
     c = charge(card=None)
-    good = receipt(id=10, card=None)                                 # 1.0
-    close = receipt(id=11, vendor='Uber', card=None)                 # 0.84: same amount/day, wrong vendor
+    good = receipt(id=10, card=None)
+    close = receipt(id=11, card=None, date_=date(2026, 9, 27))       # same vendor, a day earlier
     r = rank_candidates(c, [good, close])
-    assert r[0]["key"] == 10 and r[0]["strong"] is False             # gap 0.16 < 0.2
-    far = receipt(id=12, vendor='Uber', date_=date(2026, 9, 20), card=None)   # amount only + 0.04
-    r2 = rank_candidates(c, [good, far])
-    assert r2[0]["strong"] is True and len(r2) == 1                  # 0.54 is below the floor
+    assert r[0]["key"] == 10 and r[0]["strong"] is False
+    other = receipt(id=12, vendor='Uber', card=None)                 # same amount and day, wrong vendor
+    assert rank_candidates(c, [good, other])[0]["strong"] is True
+
+
+def test_one_receipt_two_equal_charges_is_not_strong():
+    cs = [charge(id=1, amount=43.17), charge(id=2, amount=43.17)]
+    pairs = suggest_pairs(cs, [receipt(amount=43.17)])
+    assert len(pairs) == 1 and pairs[0][2]["strong"] is False
 
 
 def test_amount_only_coincidence_months_apart_is_never_a_suggestion():
     s = score_match(charge(vendor='FEDEX', date_='2026-03-01', card=None),
                     receipt(vendor='Turboscribe', date_=date(2026, 8, 11), card=None))
-    assert s["confidence"] < MATCH_SUGGEST_MIN
+    assert not is_suggestion(s)
     assert rank_candidates(charge(vendor='FEDEX', date_='2026-03-01', card=None),
                            [receipt(vendor='Turboscribe', date_=date(2026, 8, 11), card=None)]) == []
 
@@ -119,6 +145,7 @@ def test_amount_only_coincidence_months_apart_is_never_a_suggestion():
 def test_refund_pairs_on_magnitude_with_a_flag():
     s = score_match(charge(amount=-120.00), receipt(amount=120.00))
     assert s and 'refund?' in s["reasons"] and s["amount_score"] == 1.0
+    assert not is_strong_pair(s)
 
 
 def test_missing_amount_or_zero_is_no_candidate():

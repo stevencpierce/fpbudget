@@ -230,6 +230,16 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   same flush hook); existing projects get codes only from Admin →
   Maintenance → "Give existing projects their codes" (never at boot).
 
+- Matching was retuned on 2026-12-25 against 865 linked receipts (the header
+  above `MATCH_SUGGEST_MIN` in actuals.py holds the rule and the numbers):
+  `merchant_key` (matching only; `vendor_match_key` / `canon_vendor` stay
+  identity and storage keys), `learned_merchants` (pairs people confirmed),
+  `is_suggestion`, `is_strong_pair`. Never lower a number without the same
+  test. `find_combination` = one receipt behind 2 to 4 charges.
+  `workspace.json?matchers=0` paints first; the matchers run after
+  (`matchSoon` in a01.js). A receipt carrying a PO number is a receipt
+  (`fp_analyzer.paid_document_type`).
+
 - Funding account = `actuals.funding_account(txn)` (2026-12-03) — the ONE
   rule for "which card / bank account paid this": `{kind card|bank|ap|cash|
   other, name, last4, suffix, account, label, short, key}` — "Chase Ink

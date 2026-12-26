@@ -29,6 +29,7 @@ imported lazily inside the function that calls it.
 import logging
 import re as _re
 from datetime import datetime
+from functools import lru_cache as _lru_cache
 from sqlalchemy.orm import attributes
 
 from models import (db, Budget, BudgetLine, Transaction, ProjectSheet, DocUpload,
@@ -3602,23 +3603,34 @@ def last_match_for_project(project_id):
 # Pure scoring (score_match / rank_candidates / suggest_pairs) with the DB
 # wrappers (match_candidates / refresh_match_suggestions) underneath.
 #
-# Confidence = 0.5 × amount + 0.3 × date + 0.2 × vendor (+ 0.1 same card):
-#   amount  exact 1.0 · tip range (charge above the receipt by ≤ $5 or ≤ 20%)
-#           or within $5 either way 0.7 · else no candidate
-#   date    same day 1.0 · ±3 days 0.8 ("posted later") · ±7 days 0.5 · else 0
-#   vendor  vendor_match_key equal 1.0 · token overlap 0.6 · else 0.2
-# A pair is a SUGGESTION at ≥ 0.55. The top candidate is STRONG at ≥ 0.85
-# when the runner-up trails by ≥ 0.20 (two equal candidates → none strong).
-# Suggestions are written as match_status='suggested'; nothing here ever
-# writes 'confirmed' — a person clicks (Steven, Nov 3: "suggest, let me
-# review, click approve").
+# Retuned 2026-12-25 against 865 receipts people had linked on Cliburn 2025
+# (right charge ranked first 78% → 88%, strong 47% → 72%, strong and
+# contradicted by the existing link: 4, each with the exact amount on the
+# suggested charge). Change a number here only with the same kind of test.
+#
+# Confidence = 0.5 × amount + 0.25 × date + 0.25 × vendor (+ 0.1 same card):
+#   amount  exact 1.0 · foreign-currency receipt within 5% 0.9 · tip (charge
+#           above the receipt by ≤ 25%) 0.6 down to 0.55 · within $1 / 1% 0.6
+#           · within $5 and 10% 0.4 · else no candidate
+#   date    a card posts AFTER the purchase, so days after cost little and
+#           days before cost a lot (_date_score)
+#   vendor  merchant_key equal 1.0 (Amazon Mktplace = Amazon, Federal
+#           Express = FedEx) · a pairing people have confirmed before 0.9 ·
+#           name inside the other / words shared / named in the bank memo 0.8
+#           · one word shared 0.5 · unreadable 0.3 · different 0
+# A pair is a SUGGESTION at ≥ 0.50 with some date or vendor evidence. The top
+# candidate is STRONG when is_strong_pair says so and the runner-up trails by
+# ≥ 0.08 (two equal candidates → none strong). Suggestions are written as
+# match_status='suggested'; nothing here ever writes 'confirmed' — a person
+# clicks (Steven, Nov 3: "suggest, let me review, click approve").
 
-MATCH_SUGGEST_MIN   = 0.55
-MATCH_STRONG_MIN    = 0.85
-MATCH_STRONG_GAP    = 0.20
+MATCH_SUGGEST_MIN   = 0.50
+MATCH_STRONG_GAP    = 0.08
 MATCH_LOOKBACK_DAYS = 400
-MATCH_TIP_DOLLARS   = 5.0
-MATCH_TIP_PCT       = 0.20
+MATCH_NEAR_DOLLARS  = 5.0
+MATCH_TIP_PCT       = 0.25
+MATCH_FX_PCT        = 0.05    # a foreign receipt's own exchange rate vs the card's
+MATCH_FX_STRONG_PCT = 0.03
 VOIDED_IN_QBO_REASON = 'voided in QuickBooks'
 
 
@@ -3657,31 +3669,111 @@ def match_facts(obj):
     # vendor score see a loan-out link (actuals.same_payee, 2026-11-04).
     ref = g('qbo_entity_ref') or g('entity_ref')
     return {"amount": amt, "date": date, "vendor": (g('vendor') or ''),
-            "card": str(card).strip(), "ref": (str(ref).strip() if ref else None)}
+            "card": str(card).strip(), "ref": (str(ref).strip() if ref else None),
+            "memo": str(g('note') or g('memo') or '').lower(),
+            "foreign": (str(g('original_currency') or '').strip().upper() or 'USD') != 'USD'}
 
 
 def _vendor_tokens(key):
     return {t for t in (key or '').split() if len(t) >= 3}
 
 
-def vendor_score(a, b, ref_a=None, ref_b=None):
-    """1.0 same vendor_match_key · 1.0 same payee through a loan-out
-    (actuals.same_payee: "Two Foot Shuffle LLC" on the invoice, "Danielle
-    Miller" on the QuickBooks payment) · 0.6 share a distinctive word (or
-    one contains the other; LLC / Inc / Productions never count) · 0.2
-    otherwise (unknown vendors score 0.2 too, never 0)."""
-    ka, kb = vendor_match_key(a), vendor_match_key(b)
+# The merchant behind a bank line. Matching only: canon_vendor and
+# vendor_match_key are storage / identity keys and stay as they are.
+_PROCESSOR_RE = _re.compile(
+    r'^(remote online deposit |pos debit |debit card purchase |paypal \*|paypal\*|tst\*? ?|sq \*|sq\*|in \*|in\*|'
+    r'pp\*|fsp\*|dd \*|eb \*|py \*|sp \*|ic\* |bt\*|wl \*|par\*|tcb\*|nst\*|nyx\*|act\*|spi\*|gosq\.com |www\.)', _re.I)
+_MERCHANT_FAMILIES = [(_re.compile(rx, _re.I), name) for rx, name in (
+    (r'\bamzn|\bamazon', 'amazon'), (r'\bfed(eral)? ?ex(press)?\b', 'fedex'), (r'\bdoordash', 'doordash'),
+    (r'\buber ?\*? ?eats', 'uber eats'), (r'\buber\b', 'uber'), (r'\blyft\b', 'lyft'), (r'\bu-?haul\b', 'uhaul'),
+    (r'\bairbnb', 'airbnb'), (r'\bb ?& ?h\b|bhphoto|\bb and h photo', 'bh photo'),
+    (r'\bamerican air|\baa\.com', 'american airlines'), (r'\bsouthwes', 'southwest'), (r'\bdelta air', 'delta air lines'),
+    (r'\bunited air', 'united airlines'), (r'\bhome ?depot', 'home depot'), (r'\bwal-?mart|\bwm supercenter', 'walmart'),
+    (r'\b7-? ?eleven', '7 eleven'))]
+# A name that says nothing about the merchant (an import's placeholder; the
+# payroll / bill-pay processor instead of the person paid).
+_NO_MERCHANT_RE = _re.compile(r'no vendor|^\W*$|^(intuit|unknown|unread|n/?a)$', _re.I)
+
+
+@_lru_cache(maxsize=20000)
+def merchant_key(v):
+    """'AMAZON MKTPLACE PMTS', 'Amzn Mktp US*2K3', 'Amazon' → 'amazon';
+    'TST* CASA VIDEO #12' → 'casa video'. '' when the text names nobody."""
+    s = str(v or '').strip()
+    if _NO_MERCHANT_RE.search(s):
+        return ''
+    for rx, name in _MERCHANT_FAMILIES:
+        if rx.search(s):
+            return name
+    return vendor_match_key(_PROCESSOR_RE.sub('', s, count=1))
+
+
+@_lru_cache(maxsize=20000)
+def _merchant_words(v):
+    k = merchant_key(v)
+    return frozenset(t for t in payee_tokens(k) if len(t) >= 3) if k else frozenset()
+
+
+def learned_merchants():
+    """{(receipt's merchant_key, charge's merchant_key)} pairs people have
+    confirmed, company-wide: 'Fort Worth' ↔ 'CFW Parking Meter'. Read from the
+    confirmed links themselves, so undoing a link un-teaches it. Cached per
+    request; empty outside one (pure tests)."""
+    from flask import g as _g, has_app_context as _hac
+    if not _hac():
+        return frozenset()
+    if getattr(_g, '_learned_merchants', None) is None:
+        out = set()
+        try:
+            for dv, tv in (db.session.query(DocUpload.vendor, Transaction.vendor)
+                           .join(Transaction, Transaction.doc_upload_id == DocUpload.id)
+                           .filter(Transaction.match_status == 'confirmed',
+                                   db.or_(Transaction.source.is_(None), Transaction.source != 'doc_upload'))
+                           .distinct().all()):
+                a, b = merchant_key(dv), merchant_key(tv)
+                if a and b and a != b:
+                    out.add((a, b))
+        except Exception:
+            db.session.rollback()
+            log.warning("[match] learned merchants unavailable", exc_info=True)
+        _g._learned_merchants = frozenset(out)
+    return _g._learned_merchants
+
+
+def vendor_score(a, b, ref_a=None, ref_b=None, memo=''):
+    """How well a charge's vendor (a) and a receipt's vendor (b) agree, with
+    the reason; the scale is in the engine's header. `memo` = the bank's own
+    line for the charge."""
+    ka, kb = merchant_key(a), merchant_key(b)
+    if ka and kb:
+        if ka == kb:
+            return 1.0, 'same vendor'
+        if same_payee((a, ref_a), (b, ref_b)):
+            return 1.0, 'same payee (loan-out)'
+        if (kb, ka) in learned_merchants():
+            return 0.9, 'matched before'
+    wa, wb = _merchant_words(a), _merchant_words(b)
+    if ka and kb:
+        if (len(ka) >= 4 and ka in kb) or (len(kb) >= 4 and kb in ka):
+            return 0.8, 'vendor names overlap'
+        shared = wa & wb
+        if shared:
+            if len(shared) >= 2 or len(shared) == min(len(wa), len(wb)):
+                return 0.8, 'vendor names overlap'
+            return 0.5, 'vendor words overlap'
+    if wb and memo and all(w in memo for w in wb):
+        return 0.8, 'vendor named in the bank memo'
     if not ka or not kb:
-        return 0.2, 'vendor unknown'
-    if ka == kb:
-        return 1.0, 'same vendor'
-    if same_payee((a, ref_a), (b, ref_b)):
-        return 1.0, 'same payee (loan-out)'
-    ta = {t for t in payee_tokens(a) if len(t) >= 3}
-    tb = {t for t in payee_tokens(b) if len(t) >= 3}
-    if ka in kb or kb in ka or (ta & tb):
-        return 0.6, 'vendor words overlap'
-    return 0.2, 'different vendor'
+        return 0.3, 'vendor unknown'
+    return 0.0, 'different vendor'
+
+
+def _date_score(gap):
+    """`gap` = days from the receipt to the charge."""
+    if gap == 0:
+        return 1.0
+    steps = ((3, 0.95), (7, 0.75), (14, 0.5), (45, 0.3)) if gap > 0 else ((1, 0.9), (3, 0.7), (7, 0.4), (30, 0.15))
+    return next((v for d, v in steps if abs(gap) <= d), 0.0)
 
 
 def score_match(charge, receipt):
@@ -3689,56 +3781,96 @@ def score_match(charge, receipt):
     rule the pair out (or either amount is missing); else
       {"confidence", "amount_score", "date_score", "vendor_score",
        "card_bonus", "day_gap", "amount_delta", "reasons": [...]}"""
-    c, r = match_facts(charge), match_facts(receipt)
+    return _score_facts(match_facts(charge), match_facts(receipt))
+
+
+def _score_facts(c, r, floor=None):
+    """score_match on facts already read. With `floor`, None as soon as the
+    pair cannot reach it: names are only compared when they could matter."""
     if c["amount"] is None or r["amount"] is None:
         return None
     ca, ra = abs(c["amount"]), abs(r["amount"])
     if ca == 0 or ra == 0:
         return None
     reasons = []
-    delta = ca - ra
-    if abs(delta) <= 0.01:
+    delta = round(ca - ra, 2)
+    ad = abs(delta)
+    if ad <= 0.01:
         a_s = 1.0
         reasons.append('exact amount')
-    elif 0 < delta <= max(MATCH_TIP_DOLLARS, MATCH_TIP_PCT * ra):
-        a_s = 0.7
+    elif r["foreign"] and ad <= MATCH_FX_PCT * ra:
+        a_s = 0.9
+        reasons.append('foreign currency, rate differs')
+    elif ad <= max(1.0, 0.01 * ra) and ad <= 0.1 * ra:
+        a_s = 0.6
+        reasons.append('nearly the same amount')
+    elif 0 < delta <= MATCH_TIP_PCT * ra:
+        a_s = 0.6 - 0.2 * (delta / ra)
         reasons.append('tip?')
-    elif abs(delta) <= MATCH_TIP_DOLLARS:
-        a_s = 0.7
+    elif ad <= MATCH_NEAR_DOLLARS and ad <= 0.1 * ra:
+        a_s = 0.4
         reasons.append('within $5')
     else:
         return None
-    if (c["amount"] < 0) != (r["amount"] < 0):
+    opposite = (c["amount"] < 0) != (r["amount"] < 0)
+    if opposite:
         reasons.append('refund?')
     gap = None
     if c["date"] and r["date"]:
         gap = (c["date"] - r["date"]).days
-        ag = abs(gap)
-        if ag == 0:
-            d_s = 1.0
+        d_s = _date_score(gap)
+        if gap == 0:
             reasons.append('same day')
-        elif ag <= 3:
-            d_s = 0.8
+        elif abs(gap) <= 3:
             reasons.append('posted later' if gap > 0 else 'posted earlier')
-        elif ag <= 7:
-            d_s = 0.5
-            reasons.append(f'{ag} days apart')
         else:
-            d_s = 0.0
-            reasons.append(f'{ag} days apart')
+            reasons.append(f'{abs(gap)} days apart')
     else:
-        d_s = 0.0
+        d_s = 0.2
         reasons.append('no date')
-    v_s, v_why = vendor_score(c["vendor"], r["vendor"], c.get("ref"), r.get("ref"))
+    if floor is not None and ((a_s < 0.9 and d_s == 0)
+                              or 0.5 * a_s + 0.25 * d_s + 0.35 - (0.2 if opposite else 0) < floor):
+        return None
+    v_s, v_why = vendor_score(c["vendor"], r["vendor"], c.get("ref"), r.get("ref"), c.get("memo") or '')
     reasons.append(v_why)
     bonus = 0.0
     if c["card"] and r["card"] and c["card"] == r["card"]:
         bonus = 0.1
         reasons.append('same card')
-    conf = min(1.0, 0.5 * a_s + 0.3 * d_s + 0.2 * v_s + bonus)
-    return {"confidence": round(conf, 3), "amount_score": a_s, "date_score": d_s,
+    conf = max(0.0, min(1.0, 0.5 * a_s + 0.25 * d_s + 0.25 * v_s + bonus - (0.2 if opposite else 0)))
+    return {"confidence": round(conf, 3), "amount_score": round(a_s, 3), "date_score": d_s,
             "vendor_score": v_s, "card_bonus": bonus, "day_gap": gap,
-            "amount_delta": round(delta, 2), "reasons": reasons}
+            "amount_delta": delta, "reasons": reasons, "refund": opposite,
+            "_receipt_amount": ra}
+
+
+def is_suggestion(s):
+    """Good enough to show: ≥ MATCH_SUGGEST_MIN and more than an amount that
+    happens to agree months apart (far apart, only the exact amount from the
+    same vendor counts)."""
+    if not s or s["confidence"] < MATCH_SUGGEST_MIN:
+        return False
+    return s["date_score"] > 0 or (s["vendor_score"] >= 0.8 and s["amount_score"] >= 0.9)
+
+
+def is_strong_pair(s):
+    """Would a person say yes at a glance? The rule Ramp and Expensify use
+    (amount, plus date or merchant), stricter where the amount is not exact.
+    The caller still checks that no other candidate comes close."""
+    if not s or s.get("refund"):
+        return False
+    a, d, v, ra = s["amount_score"], s["date_score"], s["vendor_score"], s["_receipt_amount"]
+    delta = s["amount_delta"]
+    if a == 1.0:
+        if v >= 0.8 and d >= 0.5:
+            return True
+        # Right amount, right days, another name: fine for $43.17, not for $20.
+        return d >= 0.7 and (v >= 0.3 or round(ra * 100) % 500 != 0)
+    if v < 0.8:
+        return False
+    if 0 < delta <= MATCH_TIP_PCT * ra and d >= 0.9:
+        return True                                         # a tip
+    return abs(delta) <= MATCH_FX_STRONG_PCT * ra and d >= 0.7   # exchange rate, rounding
 
 
 # ── Two readings of a receipt (Receipts handoff phase 2, 2026-12-04) ─────
@@ -3804,20 +3936,27 @@ def rank_candidates(target, pool, *, key=None, rejected=frozenset(), limit=None)
     """Every item of `pool` that is a suggestion for `target`, best first:
     [{"item", "key", "strong", **score}]. `key(item)` identifies an item
     for the rejected set (pairs the person already said are not a match).
-    Only the first entry can be strong (≥ MATCH_STRONG_MIN with a runner-up
-    gap ≥ MATCH_STRONG_GAP, or no runner-up at all). Pure."""
+    Only the first entry can be strong (is_strong_pair, with a runner-up gap
+    ≥ MATCH_STRONG_GAP or no runner-up at all). Pure."""
     key = key or (lambda x: getattr(x, 'id', None) if not isinstance(x, dict) else x.get('id'))
+    rec = _is_receipt_like(target)
+    return _rank_facts(target, match_facts(target), rec, ((it, match_facts(it)) for it in pool),
+                       key, rejected, limit)
+
+
+def _rank_facts(target, tf, rec, pool, key, rejected=frozenset(), limit=None):
+    """rank_candidates over (item, facts) pairs that were read once."""
     out = []
-    for item in pool:
+    for item, f in pool:
+        s = _score_facts(f, tf, MATCH_SUGGEST_MIN) if rec else _score_facts(tf, f, MATCH_SUGGEST_MIN)
+        if not is_suggestion(s):
+            continue
         k = key(item)
         if k in rejected:
             continue
-        s = score_match(target, item) if not _is_receipt_like(target) else score_match(item, target)
-        if not s or s["confidence"] < MATCH_SUGGEST_MIN:
-            continue
         out.append({"item": item, "key": k, "strong": False, **s})
     out.sort(key=lambda x: (-x["confidence"], abs(x["amount_delta"]), abs(x["day_gap"] or 0)))
-    if out and out[0]["confidence"] >= MATCH_STRONG_MIN:
+    if out and is_strong_pair(out[0]):
         if len(out) == 1 or out[0]["confidence"] - out[1]["confidence"] >= MATCH_STRONG_GAP:
             out[0]["strong"] = True
     # A receipt whose file name and scan disagree is never a strong match
@@ -3847,15 +3986,40 @@ def suggest_pairs(charges, receipts, *, rejected=frozenset(), charge_key=None, d
     [(charge, receipt, score_with_strong)]. Pure; O(charges × receipts)."""
     charge_key = charge_key or (lambda t: getattr(t, 'id', None))
     doc_key = doc_key or (lambda d: getattr(d, 'id', None))
+    import bisect
     scored = []
-    per_charge = {}
+    no = {}
+    for ck, dk in rejected:
+        no.setdefault(ck, set()).add(dk)
+    # Only receipts whose amount can score at all are looked at: a charge is at
+    # most 25% above its receipt, or $5 / 5% below it.
+    amts = []
+    for d in receipts:
+        f = match_facts(d)
+        if f["amount"]:
+            amts.append((abs(f["amount"]), len(amts), (d, f)))
+    amts.sort(key=lambda x: (x[0], x[1]))
+    keys = [x[0] for x in amts]
+    by_doc = {}
     for ch in charges:
+        cf = match_facts(ch)
+        if not cf["amount"]:
+            continue
+        ca = abs(cf["amount"])
+        lo = bisect.bisect_left(keys, ca / (1 + MATCH_TIP_PCT) - MATCH_NEAR_DOLLARS)
+        hi = bisect.bisect_right(keys, ca / (1 - MATCH_FX_PCT) + MATCH_NEAR_DOLLARS + 0.01)
+        if lo >= hi:
+            continue
         ck = charge_key(ch)
-        ranked = rank_candidates(ch, receipts, key=doc_key,
-                                 rejected={dk for (cck, dk) in rejected if cck == ck})
-        per_charge[ck] = ranked
-        for r in ranked:
+        for r in _rank_facts(ch, cf, False, (x[2] for x in amts[lo:hi]), doc_key, no.get(ck, frozenset())):
             scored.append((r["confidence"], ck, r["key"], ch, r["item"], r))
+            by_doc.setdefault(r["key"], []).append((r["confidence"], ck))
+    # Strong from the charge's side only is not enough: two $40 taxis can each
+    # have this one receipt as their only candidate.
+    for conf, ck, dk, ch, doc, s in scored:
+        if s.get("strong") and any(k != ck and conf - c < MATCH_STRONG_GAP for c, k in by_doc[dk]):
+            s["strong"] = False
+            s["reasons"] = list(s["reasons"]) + ['another charge fits as well']
     scored.sort(key=lambda x: (-x[0], abs(x[5]["amount_delta"]), abs(x[5]["day_gap"] or 0)))
     used_c, used_d, out = set(), set(), []
     for conf, ck, dk, ch, doc, s in scored:
@@ -3864,6 +4028,55 @@ def suggest_pairs(charges, receipts, *, rejected=frozenset(), charge_key=None, d
         used_c.add(ck); used_d.add(dk)
         out.append((ch, doc, dict(s)))
     return out
+
+
+# ── One receipt, several charges (and the other way round) ────────────────
+
+COMBO_MAX_PARTS = 4
+COMBO_DAYS = (-3, 30)     # charge date minus receipt date
+
+
+def find_combination(target, pool, *, max_parts=COMBO_MAX_PARTS):
+    """The 2 to 4 items of `pool` that add up, to the cent, to `target`, from
+    the same merchant and close in time: a Sixt receipt for $1,334.64 charged
+    as $1,274.69 + $59.95, an Amazon order that shipped in three boxes, or
+    three parking stubs behind one charge. [] when none fits, or when two
+    different sets fit equally well (a guess is worse than nothing). Pure."""
+    return _combination_facts(match_facts(target), _is_receipt_like(target),
+                              [(it, match_facts(it)) for it in pool], max_parts)
+
+
+def _combination_facts(t, rec, pool, max_parts=COMBO_MAX_PARTS):
+    from itertools import combinations
+    if not t["amount"] or not t["date"]:
+        return []
+    want = _cents(abs(t["amount"]))
+    near = []
+    for item, f in pool:
+        if not f["amount"] or not f["date"] or (f["amount"] < 0) != (t["amount"] < 0):
+            continue
+        c = _cents(abs(f["amount"]))
+        if c >= want:
+            continue
+        ch, rc = (f, t) if rec else (t, f)
+        gap = (ch["date"] - rc["date"]).days
+        if not COMBO_DAYS[0] <= gap <= COMBO_DAYS[1]:
+            continue
+        if vendor_score(ch["vendor"], rc["vendor"], ch.get("ref"), rc.get("ref"), ch.get("memo") or '')[0] < 0.8:
+            continue
+        near.append((abs(gap), c, item))
+    near.sort(key=lambda x: x[0])
+    near = near[:14]
+    for n in range(2, max_parts + 1):
+        hits = [combo for combo in combinations(near, n) if sum(x[1] for x in combo) == want]
+        if len(hits) == 1:
+            return [x[2] for x in hits[0]]
+        if hits:
+            spread = sorted(hits, key=lambda h: max(x[0] for x in h))
+            if max(x[0] for x in spread[0]) < max(x[0] for x in spread[1]):
+                return [x[2] for x in spread[0]]
+            return []
+    return []
 
 
 # ── DB wrappers ───────────────────────────────────────────────────────────

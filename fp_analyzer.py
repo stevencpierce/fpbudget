@@ -390,6 +390,25 @@ def upload_to_dropbox(dbx, file_bytes, dropbox_path):
 
 # ── Confidence scoring ────────────────────────────────────────────────────────
 
+_PAID_PHRASES = ("card ending", "visa ending", "mastercard ending", "amex ending", "payment received",
+                 "amount paid", "total paid", "paid in full", "paid with", "payment method: visa",
+                 "payment method: mastercard", "payment method: amex", "charged to")
+
+
+def paid_document_type(filename, ocr_text=''):
+    """'receipt' / 'invoice' when a document that carries a PO number is
+    really proof of payment, else None. Lensrentals and B&H print "PO #" on
+    every receipt: 43 receipts (about $30,800) sat under Purchase Orders on
+    Cliburn 2025, never offered as backup (2026-12-24)."""
+    name = (filename or '').lower()
+    if 'receipt' in name:
+        return 'receipt'
+    if 'invoice' in name:
+        return 'invoice'
+    text = (ocr_text or '').lower()
+    return 'receipt' if any(p in text for p in _PAID_PHRASES) else None
+
+
 def _infer_type(vr):
     """Infer document type from Veryfi fields when document_type is null.
 
@@ -481,6 +500,10 @@ def _infer_type(vr):
     po_field = (vr.get("purchase_order_number") or "").strip()
     po_keywords = ("purchase order", "p.o. number", "p.o. no", "po number",
                    "po #", "p.o. #")
+    if po_field or any(k in ocr_text for k in po_keywords):
+        paid = paid_document_type('', ocr_text)
+        if paid:
+            return paid, 0.80
     if po_field:
         return "purchase_order", 0.88
     if any(k in ocr_text for k in po_keywords):
@@ -1062,6 +1085,8 @@ def _call_claude_ocr(item):
         vr = _claude_ocr_extract(blocks)
         item["vr"] = vr
         suggested, confidence, needs_review = assess_confidence(vr)
+        if suggested == 'purchase_order':
+            suggested = paid_document_type(item.get('original_filename'), vr.get('ocr_text')) or suggested
         # Mirror the Veryfi classify-route behavior: non-spend paperwork is
         # always confirmed by a human before filing.
         if suggested in ('tax_form', 'contract', 'employee_vendor_doc',
@@ -1298,6 +1323,8 @@ def _call_veryfi(item):
             _veryfi_quota_clear()
             item["vr"] = vr
             suggested, confidence, needs_review = assess_confidence(vr)
+            if suggested == 'purchase_order':
+                suggested = paid_document_type(item.get('original_filename'), vr.get('ocr_text')) or suggested
             # Classification is authoritative for NON-financial docs (it unlocks
             # types the receipts heuristics can't see). For financial docs we
             # keep _infer_type's richer estimate/quote/SOW/PO/tax detection.

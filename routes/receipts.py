@@ -230,6 +230,68 @@ def receipt_rows(pid, doc_ids=None):
     return out
 
 
+def _mark_combinations(pid, project, rows):
+    """A receipt no single charge matches, but 2 to 4 charges add up to, is
+    something to review: r['combo'] = how many (actuals.find_combination)."""
+    todo = [r for r in rows if r["status"] == 'no_charge' and r["amount"] and r["date"]]
+    if not todo:
+        return
+    try:
+        pool = [(t, actuals.match_facts(t)) for t in actuals.open_charges(pid, _lookback(project))]
+        for r in todo:
+            f = actuals.match_facts({"amount": r["amount"], "date": r["date"], "vendor": r["vendor"]})
+            n = len(actuals._combination_facts(f, True, pool))
+            if n:
+                r["combo"], r["status"] = n, 'to_review'
+    except Exception:
+        db.session.rollback()
+        log.warning("[receipts] combinations skipped", exc_info=True)
+
+
+MISFILED_CATEGORIES = ('purchase_order', 'estimate', 'quote', 'misc')
+
+
+def misfiled_receipts(pid):
+    """Documents filed as something else that read as proof of payment and
+    back no charge: nothing offers them as a match until they are receipts."""
+    from fp_analyzer import paid_document_type
+    docs = (DocUpload.query.filter(DocUpload.project_id == pid,
+                                   DocUpload.category.in_(MISFILED_CATEGORIES),
+                                   DocUpload.amount.isnot(None),
+                                   DocUpload.is_duplicate == False,          # noqa: E712
+                                   DocUpload.deleted_at.is_(None),
+                                   db.or_(DocUpload.status.is_(None),
+                                          DocUpload.status.notin_(('deleted', 'duplicate', 'error')))).all())
+    if not docs:
+        return []
+    ids = [d.id for d in docs]
+    used = {r[0] for r in db.session.query(ExpenseEvidence.doc_upload_id)
+            .filter(ExpenseEvidence.doc_upload_id.in_(ids)).all()}
+    used |= {r[0] for r in db.session.query(Transaction.doc_upload_id)
+             .filter(Transaction.doc_upload_id.in_(ids)).all()}
+    out = []
+    for d in docs:
+        if d.id in used:
+            continue
+        name = d.original_filename or d.filed_filename or ''
+        text = ''
+        if d.category == 'purchase_order' and d.veryfi_data:
+            try:
+                text = (json.loads(d.veryfi_data) or {}).get('ocr_text') or ''
+            except (TypeError, ValueError):
+                text = ''
+        kind = paid_document_type(name, text)
+        if not kind:
+            continue
+        out.append({"doc_id": d.id, "name": _doc_name(d), "original_name": d.original_filename,
+                    "vendor": d.vendor, "amount": _f(d.amount),
+                    "date": d.doc_date.isoformat() if d.doc_date else None,
+                    "category": d.category, "should_be": kind, "source": _doc_source(d),
+                    "status": "misfiled", "number": None, "numbers": [], "conflict": None, "best": None,
+                    "linked": [], "thumb": f"/docs/upload/{d.id}/thumb"})
+    return out
+
+
 def bucket(row):
     """Which of the result lists a receipt belongs to — the ONE rule for
     the upload tray's summary and the bulk import: strong | look |
@@ -316,9 +378,12 @@ def actuals_receipts_json(pid):
     _require_project_role(pid, 'viewer')
     p = ProjectSheet.query.get_or_404(pid)
     rows = receipt_rows(pid)
+    _mark_combinations(pid, p, rows)
     rows.sort(key=lambda r: (r["date"] or '', r["doc_id"]), reverse=True)
+    misfiled = misfiled_receipts(pid)
     return jsonify({"ok": True, "project": {"id": p.id, "name": p.name, "code": p.project_code},
-                    "receipts": rows, "counts": receipt_counts(rows),
+                    "receipts": rows, "counts": {**receipt_counts(rows), "misfiled": len(misfiled)},
+                    "misfiled": misfiled,
                     "needs_backup": needs_backup_counts(pid)})
 
 
@@ -448,6 +513,11 @@ def actuals_receipt_review(pid, did):
                 cands.sort(key=lambda c: not c["suggested"])
             out["best"] = cands[0] if cands else None
             out["candidates"] = cands[1:]
+            # Nothing matches to the cent: do several charges add up to it?
+            if d.amount and not (ranked and ranked[0]["amount_score"] == 1.0):
+                parts = actuals.find_combination(d, actuals.open_charges(pid, _lookback(p)))
+                prefs = pc.ref_labels(parts)
+                out["combo"] = [_charge_json(t, prefs) for t in parts]
         except Exception as e:
             log.exception("[receipts] review candidates failed")
             out["candidates_error"] = str(e)

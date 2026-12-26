@@ -4255,7 +4255,9 @@ def actuals_workspace_json(pid):
     register does — suggestions are shown, never applied."""
     ProjectSheet.query.get_or_404(pid)
     _require_project_role(pid, 'viewer')
-    return jsonify(_build_workspace(pid))
+    # ?matchers=0: what is stored, at once. The page paints that first and
+    # asks again with the matchers on in the background (a01.js).
+    return jsonify(_build_workspace(pid, run_matchers=request.args.get('matchers') != '0'))
 
 
 def _ws_pool_rows(pid):
@@ -4332,8 +4334,8 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
     the rows and their flags."""
     from actuals import (run_auto_match, counts_as_spend, signed_amount_value,
                          split_sums_by_line, group_pool_rows, compute_row_flags,
-                         find_duplicate_groups, score_match, rank_candidates,
-                         open_receipts, VOIDED_IN_QBO_REASON)
+                         find_duplicate_groups, score_match, reading_conflict,
+                         VOIDED_IN_QBO_REASON)
     from models import ExpenseEvidence
     from budget_calc import FP_COA_NAMES as _WS_COA
     if run_matchers:
@@ -4466,13 +4468,15 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
 
     transactions, not_project, claimed_elsewhere = [], [], []
     matched_doc_ids = set()
+    # A receipt behind several charges is compared with their total: each
+    # charge alone is smaller than the receipt, which is not a mismatch.
+    _by_doc = {}
+    for t in txns:
+        if t.doc_upload_id and t.match_status == 'confirmed' and t.source != 'doc_upload':
+            _by_doc.setdefault(t.doc_upload_id, []).append(abs(float(t.amount or 0)))
+    shared_doc_total = {k: round(sum(v), 2) for k, v in _by_doc.items() if len(v) > 1}
     from actuals import funding_account, funding_options
     _acct_idx = account_index()
-    try:
-        _inbox_pool = open_receipts(pid)
-    except Exception as _ope:
-        logging.warning(f"[workspace.json] open_receipts failed: {_ope}")
-        _inbox_pool = []
     for rep, members in grouped:
         t = rep
         _sps = splits_by_txn.get(t.id, [])
@@ -4499,8 +4503,9 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
                 # whether it is strong (no other inbox receipt within 0.2):
                 # the Review-matches dialog and the receipt row show them.
                 _sc = score_match(t, doc) or {}
-                _ranked = rank_candidates(t, _inbox_pool, key=lambda d: d.id, limit=2)
-                _strong = bool(_ranked and _ranked[0]["key"] == doc.id and _ranked[0]["strong"])
+                # Strong is what the engine wrote at its last run (both sides
+                # checked); re-ranking every row here cost 14 s on Cliburn.
+                _strong = bool(getattr(t, 'match_strong', False)) and not reading_conflict(doc)
                 suggestion_doc = {**_doc_brief(doc),
                                   "confidence": float(t.match_confidence or _sc.get("confidence") or 0),
                                   "reasons": _sc.get("reasons") or [],
@@ -4542,7 +4547,9 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
             "splits": splits, "split_sum_ok": None,
             "amount": float(t.amount or 0), "is_expense": bool(t.is_expense),
             "has_backup": has_backup,
-            "receipt_amount": (receipt or {}).get("amount"),
+            "receipt_amount": (None if receipt and shared_doc_total.get(receipt["doc_id"]) is not None
+                               and abs(shared_doc_total[receipt["doc_id"]] - (receipt.get("amount") or 0)) < 0.01
+                               else (receipt or {}).get("amount")),
             "receipt_date": (receipt or {}).get("date"),
             "txn_date": (t.txn_date or '')[:10] or None,
             "possible_duplicate": t.id in dup_ids,
