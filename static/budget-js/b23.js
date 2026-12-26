@@ -31,6 +31,7 @@
     Object.keys(FIELDS).forEach(function (k) {
       o[k] = typeof f[k] === 'number' ? num(f[k]) : String(f[k] == null ? '' : f[k]).trim();
     });
+    if (!f.is_labor) o.rate_type = '';      // unused there; the server tidies the code on save
     return o;
   }
   function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
@@ -48,7 +49,6 @@
   function changes(id) {
     var a = shown[id], b = norm(waiting[id].data), out = [];
     Object.keys(FIELDS).forEach(function (k) {
-      if (k === 'rate_type' && !row(id).classList.contains('labor-line')) return;   // the server's own tidy-up
       if (a[k] !== b[k]) out.push(FIELDS[k] + ' ' + word(id, k, a[k]) + ' → ' + word(id, k, b[k]));
     });
     if (a.est_total !== b.est_total) out.push('Total ' + FP.money(a.est_total) + ' → ' + FP.money(b.est_total));
