@@ -85,8 +85,10 @@
   AW.load = async function (opts) {
     opts = opts || {};
     S.loading = true;
+    const seq = S.loadSeq = (S.loadSeq || 0) + 1;
     try {
-      const d = await AW.get(AJ.urls.workspace);
+      const d = opts.data || await AW.get(AJ.urls.workspace + '?matchers=0');
+      if (seq !== S.loadSeq) return;            // a newer load is on its way
       S.data = d;
       S.byId = new Map();
       (d.transactions || []).forEach(t => S.byId.set(t.id, t));
@@ -116,8 +118,33 @@
     } catch (e) {
       $('aw-table').innerHTML = `<p class="aw-empty">Could not load the workspace: ${esc(e.message || e)}. Refresh to retry.</p>`;
       $('aw-budget').innerHTML = `<p class="aw-empty">Budget unavailable.</p>`;
-    } finally { S.loading = false; }
+    } finally { if (seq === S.loadSeq) S.loading = false; }
+    if (!opts.data) matchSoon();
   };
+
+  // The matchers (receipt suggestions, line suggestions) can take seconds,
+  // so nobody waits for them: they run after the page has painted, and the
+  // page repaints only when they found something and nobody is mid-action.
+  const matchSig = d => JSON.stringify([d.counts, (d.transactions || []).map(t => [t.id, (t.receipt_suggestion || {}).doc_id, (t.receipt_suggestion || {}).strong, (t.suggested_line || {}).label])]);
+  const midAction = () => !!document.querySelector('dialog[open]') || S.dragging ||
+    /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+  let matchTimer = null;
+  function matchSoon() {
+    clearTimeout(matchTimer);
+    matchTimer = setTimeout(async () => {
+      const seq = S.loadSeq;
+      let d;
+      try { d = await AW.get(AJ.urls.workspace); } catch (e) { return; }
+      const paint = () => {
+        if (seq !== S.loadSeq || !S.data) return;
+        if (matchSig(d) === matchSig(S.data)) return;
+        if (midAction()) { matchTimer = setTimeout(paint, 2000); return; }
+        AW.load({ data: d, keepFocus: true });
+        if (AW.receiptsView && AW.receiptsView.state.data) AW.receiptsView.refresh();
+      };
+      paint();
+    }, 900);
+  }
 
   // ── Derived helpers ──────────────────────────────────────────────────
   AW.isAssigned = t => !!(t.assigned_line || (t.splits && t.splits.length) || t.section_only || (t.itemized && t.itemized.length));

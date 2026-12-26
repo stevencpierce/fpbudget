@@ -325,6 +325,13 @@
     if (d.status === 'linked') {
       h += `<section class="rv-sec"><h3>Linked</h3>${(d.linked || []).map(x => chargeCard(x, x.own ? 'Its own expense' : 'Backs this charge')).join('')}</section>`;
     } else {
+      const combo = d.combo || [];
+      if (combo.length) {
+        h += `<section class="rv-sec rv-combo"><h3>${combo.length} charges add up to this receipt</h3>
+          ${combo.map(x => `<div class="rv-comborow"><span class="ell">${esc(x.vendor)} · ${esc(shortDate(x.date))}</span><span class="num">${money(x.amount)}</span></div>`).join('')}
+          <div class="rv-comborow total"><span>Total</span><span class="num">${money(combo.reduce((n, x) => n + (x.amount || 0), 0))}</span></div>
+          ${d.can_edit ? `<button type="button" class="rv-btn primary lg" data-rv="combo" ${conflict ? 'disabled' : ''}>Link to all ${combo.length}</button>` : ''}</section>`;
+      }
       h += `<section class="rv-sec"><h3>Best match</h3>${c ? chargeCard(c, R.use ? 'Charge you picked' : (c.suggested ? 'Suggested charge' : 'Closest charge'))
         : '<p class="rv-muted">No charge matches this receipt yet. Search below, or leave it for later.</p>'}
         ${d.can_edit ? `<div class="rv-acts">
@@ -379,6 +386,23 @@
     } catch (e) {
       toast(e.message || 'Could not link', 'red');
       if (e.status === 409) show(R.i);
+    } finally { R.busy = false; }
+  }
+  // One receipt behind several charges: each gets the same receipt.
+  async function linkAll() {
+    const d = R.data; if (!d || !(d.combo || []).length || d.doc.conflict || R.busy || !d.can_edit) return;
+    R.busy = true;
+    let done = 0;
+    try {
+      for (const c of d.combo) {
+        await api(`/projects/${R.pid}/actuals/transaction/${c.id}/link-doc`, { doc_upload_id: d.doc.doc_id });
+        done++; R.changed = true;
+      }
+      toast(`Linked to ${done} charges`, '');
+      dropCurrent();
+    } catch (e) {
+      toast(`${done ? 'Linked to ' + done + ' of ' + d.combo.length + ' charges. ' : ''}${e.message || 'Could not link'}`, 'red');
+      show(R.i);
     } finally { R.busy = false; }
   }
   async function reject() {
@@ -471,6 +495,7 @@
     else if (a === 'settle') settle();
     else if (a === 'confirm') confirm();
     else if (a === 'reject') reject();
+    else if (a === 'combo') linkAll();
     else if (a === 'use') {
       const id = +b.dataset.id;
       const all = (R.searchRows || []).concat((R.data || {}).candidates || [], [(R.data || {}).best].filter(Boolean));

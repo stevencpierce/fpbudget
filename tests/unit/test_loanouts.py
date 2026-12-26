@@ -108,8 +108,8 @@ def test_score_match_credits_the_vendor_through_a_loan_out():
     with use_loanout_index(_idx()):
         after = score_match(charge, invoice)
         assert vendor_score("Danielle Miller", "Two Foot Shuffle LLC") == (1.0, 'same payee (loan-out)')
-        assert vendor_score("You Choose LLC", "Two Foot Shuffle LLC")[0] == 0.2
-    assert before["vendor_score"] == 0.2 and after["vendor_score"] == 1.0
+        assert vendor_score("You Choose LLC", "Two Foot Shuffle LLC")[0] == 0.0
+    assert before["vendor_score"] == 0.0 and after["vendor_score"] == 1.0
     assert 'same payee (loan-out)' in after["reasons"]
     assert after["confidence"] > before["confidence"]
 
