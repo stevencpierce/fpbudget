@@ -279,6 +279,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='live-changes.js') }}?v={{ APP_COMMIT }}"></script>
 <script>
 (function () {
   'use strict';
@@ -340,6 +341,21 @@
   var io = null;          // IntersectionObserver
   var UI = { state: 'all', search: '' };
 
+  // Somebody else filed, matched or renamed a document: an icon on the row
+  // and a note with Update (static/live-changes.js).
+  var WATCH = FP.watchChanges({
+    pid: PID, areas: 'doc', noun: 'document',
+    onMark: function (m) {
+      Object.keys(m).forEach(function (id) {
+        var r = rowEl(id), n = r && r.querySelector('.inbx-fn');
+        if (!n || n.querySelector('.line-refresh')) return;
+        n.insertAdjacentHTML('afterbegin', FP.refreshIcon(m[id]));
+        n.firstChild.addEventListener('click', function (e) { e.stopPropagation(); loadInbox(); });
+      });
+    },
+    update: function () { loadInbox(); }
+  });
+
   // ── fetch inbox.json ───────────────────────────────────────────────────────
   function loadInbox(afterFn) {
     fetch('/projects/' + PID + '/docs/inbox.json', { credentials: 'same-origin' })
@@ -347,6 +363,7 @@
       .then(function (d) {
         if (!d || !d.ok) { toast('Could not load documents.', 'err'); return; }
         ALL = d.docs || [];
+        if (WATCH) WATCH.clear();
         COUNTS = d.counts || {};
         FACETS = d.facets || {};
         PAYEES = d.payees || [];

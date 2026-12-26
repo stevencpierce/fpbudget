@@ -71,6 +71,8 @@ def _doc_source(d):
     note = (getattr(d, 'note', None) or '').lower()
     if '_inbox' in arch or 'drop folder' in note:
         return 'Dropbox drop folder'
+    if note.startswith('sent by '):
+        return (d.note or '').split(' · ')[0].replace(' from a receipt request', '')
     if getattr(d, 'uploader_id', None):
         return 'Uploaded'
     return 'Imported'

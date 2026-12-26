@@ -1827,6 +1827,7 @@ let CS_REV = {{ cs_rev | default('') | tojson }};
 // deep-merges them, so two people editing DIFFERENT lines never clobber each
 // other. The old whole-payload + rev-409 flow made every save from the
 // second editor's tab silently die while the busier tab kept winning.
+var CS_SAVING = 0;        // saves on their way
 var CS_BASELINE = null;   // set at end of script once everything is initialized
 function csDeepDiff(base, cur) {
   const out = {};
@@ -1857,6 +1858,7 @@ function doAutoSave() {
     payload = current;   // baseline capture failed — legacy full-payload save
   }
   payload._rev = CS_REV || '';
+  CS_SAVING++;
   const statusEl = document.getElementById('cs-save-status');
   if (statusEl) { statusEl.textContent = 'Saving…'; statusEl.className = 'cs-save-status saving'; }
   fetch(CS_SAVE_URL, {
@@ -1884,13 +1886,15 @@ function doAutoSave() {
       return;
     }
     if (d && d.rev) CS_REV = d.rev;
+    if (d && d.others && window.csOthersChanged) csOthersChanged();
     if (CS_BASELINE) CS_BASELINE = current;   // these edits are now on the server
     if (statusEl) { statusEl.textContent = 'Saved'; statusEl.className = 'cs-save-status saved'; }
     setTimeout(() => { if (statusEl) { statusEl.textContent = ''; statusEl.className = 'cs-save-status'; } }, 2500);
   })
   .catch(() => {
     if (statusEl) { statusEl.textContent = 'Save failed'; statusEl.className = 'cs-save-status error'; }
-  });
+  })
+  .then(() => { CS_SAVING--; });
 }
 
 // ── Data collection ────────────────────────────────────────────────────────────
@@ -4770,6 +4774,32 @@ function csLogoWireFileDrop() {
 try { CS_BASELINE = RECIPIENT_MODE ? null : collectCallSheetData(); }
 catch (e) { CS_BASELINE = null; }
 </script>
+{% if not recipient_mode %}
+<script src="{{ url_for('static', filename='live-changes.js') }}?v={{ APP_COMMIT }}"></script>
+<script>
+// Two people on one call sheet: saves merge, but each saw only their own edits
+// until a reload. Now a note says the sheet moved on, with Update, which saves
+// what is on this page first (2026-12-25, routes/live_changes.py).
+(function () {
+  var url = CS_SAVE_URL.replace(/\/save$/, '/rev.json'), note = FP.changeNote('change-note');
+  function said() {
+    note.show('Someone else changed this call sheet', function () {
+      try { doAutoSave(); } catch (e) { /* nothing to save */ }
+      setTimeout(function () { location.reload(); }, 900);
+    });
+  }
+  window.csOthersChanged = said;
+  function ask() {
+    if (document.hidden) return;
+    var had = CS_REV;
+    fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.rev && had === CS_REV && d.rev !== CS_REV && !CS_SAVING) said(); }).catch(function () {});
+  }
+  setInterval(ask, 15000);
+  document.addEventListener('visibilitychange', ask);
+})();
+</script>
+{% endif %}
 {% endif %}{# /not pdf_mode — main script block #}
 
 {% endblock %}

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Receipts · {{ company }}</title>
+{# The page behind a receipt request (routes/receipt_requests.py): public, no
+   sign-in, on a phone in someone's hand. Only the charges they were asked
+   about, and only vendor, amount, day and last four. No app scripts. #}
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  body{margin:0;background:#f5f5f4;color:#1c1917;font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding:calc(24px + env(safe-area-inset-top)) 18px calc(40px + env(safe-area-inset-bottom))}
+  main{max-width:520px;margin:0 auto}
+  .co{font-size:14px;color:#57534e;margin:0 0 18px}
+  h1{font-size:25px;line-height:1.2;margin:0 0 6px;font-weight:650}
+  .lead{margin:0 0 22px;color:#44403c}
+  .card{background:#fff;border:1px solid #e7e5e4;border-radius:14px;padding:18px;margin:0 0 14px}
+  .row{display:flex;justify-content:space-between;gap:14px;align-items:baseline}
+  .v{font-weight:600;min-width:0;overflow-wrap:anywhere}.a{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .m{color:#57534e;font-size:15px;margin:2px 0 14px}
+  button,.photo{display:block;width:100%;min-height:50px;border-radius:11px;font:inherit;font-weight:600;border:0;cursor:pointer;text-align:center;padding:13px 16px}
+  .photo{background:#1c1917;color:#fff}
+  .photo:focus-within{outline:3px solid #2563eb;outline-offset:2px}
+  .photo input{position:absolute;opacity:0;width:1px;height:1px}
+  .quiet{background:none;color:#44403c;font-weight:500;text-decoration:underline;text-underline-offset:3px;min-height:44px;margin-top:6px}
+  .busy{opacity:.65;pointer-events:none}
+  .done{display:flex;gap:10px;align-items:center;color:#166534;font-weight:600}
+  .none{color:#57534e}
+  .err{color:#b91c1c;margin:10px 0 0;font-size:15px}
+  label.t{display:block;font-size:15px;margin:0 0 6px}
+  textarea{width:100%;font:inherit;border:1px solid #a8a29e;border-radius:10px;padding:11px;min-height:76px}
+  .send{background:#1c1917;color:#fff;margin-top:10px}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <p class="co">{{ company }}</p>
+  {% if dead %}
+  <h1>This link is no longer active</h1>
+  <p class="lead">Ask production to send you a new one.</p>
+  {% else %}
+  {% set open = items | selectattr('status','equalto','open') | list %}
+  <h1 id="head">{% if not open %}All done, thank you{% elif open | length == 1 %}We need one receipt{% else %}We need {{ open | length }} receipts{% endif %}</h1>
+  <p class="lead" id="lead">{% if open %}Hi {{ first }}. Take a photo of each one, or upload the file.{% else %}Nothing else is needed from you.{% endif %}</p>
+  {% for i in items %}
+  <section class="card" data-id="{{ i.id }}" data-open="{{ '1' if i.status == 'open' else '0' }}" aria-label="{{ i.vendor }} {{ i.amount }}">
+    <div class="row"><span class="v">{{ i.vendor }}</span><span class="a">{{ i.amount }}</span></div>
+    <p class="m">{{ i.day }}{% if i.last4 %} · card ending {{ i.last4 }}{% endif %}</p>
+    {% if i.status == 'open' %}
+    <div class="ask">
+      <label class="photo"><span>Add photo or file</span><input type="file" accept="image/*,application/pdf" aria-label="Add the receipt for {{ i.vendor }} {{ i.amount }}"></label>
+      <button type="button" class="quiet no">I don't have it</button>
+      <form class="why" hidden>
+        <label class="t" for="why{{ i.id }}">What happened to it?</label>
+        <textarea id="why{{ i.id }}" maxlength="300" placeholder="Lost it, the vendor didn't give one, this wasn't me"></textarea>
+        <button type="submit" class="send">Send</button>
+      </form>
+      <p class="err" role="alert" hidden></p>
+    </div>
+    {% elif i.status == 'none' %}<p class="none" style="margin:0">You said: {{ i.reason }}</p>
+    {% else %}<div class="done">✓ Received</div>{% endif %}
+  </section>
+  {% endfor %}
+  {% endif %}
+</main>
+{% if not dead %}
+<script>
+(function () {
+  var base = '/r/{{ token }}/';
+  function left() {
+    var n = document.querySelectorAll('.card[data-open="1"]').length;
+    document.getElementById('head').textContent = n ? (n === 1 ? 'One more to go' : n + ' more to go') : 'All done, thank you';
+    document.getElementById('lead').textContent = n ? 'Take a photo of each one, or upload the file.' : 'Nothing else is needed from you.';
+  }
+  // A phone photo is 3 to 12 MB; 2400 px is plenty to read and sends in a
+  // second on a weak signal. Anything the browser cannot draw goes as it is.
+  function shrink(file) {
+    return new Promise(function (ok) {
+      if (!/^image\//.test(file.type) || file.size < 1500000 || !window.createImageBitmap) return ok(file);
+      createImageBitmap(file, { imageOrientation: 'from-image' }).then(function (b) {
+        var k = Math.min(1, 2400 / Math.max(b.width, b.height)), c = document.createElement('canvas');
+        c.width = Math.round(b.width * k); c.height = Math.round(b.height * k);
+        c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+        c.toBlob(function (x) { ok(x ? new File([x], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file); }, 'image/jpeg', 0.88);
+      }).catch(function () { ok(file); });
+    });
+  }
+  function send(url, opt) {
+    return fetch(url, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error(d.error || 'That did not go through. Please try again.');
+        return d;
+      });
+    }, function () { throw new Error('No connection. Check your signal and try again.'); });
+  }
+  document.querySelectorAll('.card[data-open="1"]').forEach(function (card) {
+    var id = card.dataset.id, ask = card.querySelector('.ask'), err = card.querySelector('.err');
+    var lab = card.querySelector('.photo'), txt = lab.querySelector('span'), inp = lab.querySelector('input');
+    function fail(e) { err.textContent = e.message; err.hidden = false; lab.classList.remove('busy'); txt.textContent = 'Try again'; inp.value = ''; }
+    function finish(html) { card.dataset.open = '0'; ask.innerHTML = ''; ask.appendChild(html); left(); }
+    inp.addEventListener('change', function () {
+      if (!inp.files.length) return;
+      err.hidden = true; lab.classList.add('busy'); txt.textContent = 'Sending, keep this open';
+      shrink(inp.files[0]).then(function (f) {
+        var d = new FormData(); d.append('file', f, f.name);
+        return send(base + id + '/photo', { method: 'POST', body: d });
+      }).then(function () { var p = document.createElement('div'); p.className = 'done'; p.textContent = '✓ Received'; finish(p); }).catch(fail);
+    });
+    card.querySelector('.no').addEventListener('click', function () {
+      this.hidden = true; var w = card.querySelector('.why'); w.hidden = false; w.querySelector('textarea').focus();
+    });
+    card.querySelector('.why').addEventListener('submit', function (ev) {
+      ev.preventDefault(); err.hidden = true;
+      var why = this.querySelector('textarea').value.trim();
+      send(base + id + '/none', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: why }) })
+        .then(function () { var p = document.createElement('p'); p.className = 'none'; p.style.margin = 0; p.textContent = 'You said: ' + why; finish(p); })
+        .catch(function (e) { err.textContent = e.message; err.hidden = false; });
+    });
+  });
+})();
+</script>
+{% endif %}
+</body>
+</html>

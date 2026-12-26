@@ -240,6 +240,15 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   (`matchSoon` in a01.js). A receipt carrying a PO number is a receipt
   (`fp_analyzer.paid_document_type`).
 
+- Receipt requests (2026-12-25): `routes/receipt_requests.py` +
+  `receipt_request` (Alembic 0036 + essential pass). A person clicks Send;
+  nothing sends on its own; texts 8 am to 9 pm Eastern (`_quiet`). `/r/<token>`
+  is public and shows only the charges asked about. An answer is written as a
+  suggestion with `match_source='request'` (`HELD_MATCH_SOURCES`: the matcher
+  never rewrites it); "I don't have it" is never written as the reason by
+  itself. Replies by text need the number's webhook (Admin, Maintenance,
+  "Receipts by text reply").
+
 - Funding account = `actuals.funding_account(txn)` (2026-12-03) — the ONE
   rule for "which card / bank account paid this": `{kind card|bank|ap|cash|
   other, name, last4, suffix, account, label, short, key}` — "Chase Ink
@@ -360,6 +369,12 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
   check) and collab.js (live channel) hand their data to `FPLineRefresh`.
   `/live` names the editor per line (`by`, from activity_log) because the live
   channel only reaches people on the same server worker.
+- Somebody else changed it, in Actuals, Docs and call sheets (2026-12-25):
+  `routes/live_changes.py` (`changes.json` from the activity log) +
+  `static/live-changes.js` (`FP.watchChanges` / `FP.changeNote`). A note with
+  Update and an icon on the row; the page never changes by itself. A new list
+  page uses the same two, never its own poll. `collectCallSheetData` returns a
+  COPY: the save diffs against it.
 - In a template that extends base.html nothing after the last `endblock` is
   rendered (`tests/unit/test_template_blocks.py` guards it).
 

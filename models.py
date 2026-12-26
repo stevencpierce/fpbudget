@@ -2162,6 +2162,33 @@ class ProjectClientContact(db.Model):
     project = db.relationship("ProjectSheet", foreign_keys=[project_id])
 
 
+class ReceiptRequest(db.Model):
+    """One charge a person was asked to send the receipt for (2026-12-25,
+    alembic 0036 + essential pass). The charges asked about in one message
+    share `token`, the no-login link (routes/receipt_requests.py).
+    status: open | answered (a photo came) | none (they have no receipt,
+    `reason`) | cancelled."""
+    __tablename__ = "receipt_request"
+    id             = db.Column(db.Integer, primary_key=True)
+    token          = db.Column(db.String(64), nullable=False, index=True)
+    project_id     = db.Column(db.Integer, nullable=False, index=True)
+    transaction_id = db.Column(db.Integer, nullable=False, index=True)
+    payee_id       = db.Column(db.Integer, nullable=True)
+    name           = db.Column(db.String(200), nullable=False)
+    phone          = db.Column(db.String(50), nullable=True)
+    email          = db.Column(db.String(200), nullable=True)
+    account_key    = db.Column(db.String(80), nullable=True)   # funding_account key: who to suggest next time
+    status         = db.Column(db.String(20), nullable=False, default='open')
+    reason         = db.Column(db.String(300), nullable=True)
+    doc_upload_id  = db.Column(db.Integer, nullable=True)
+    sent_at        = db.Column(db.DateTime, nullable=True)
+    times_sent     = db.Column(db.Integer, nullable=False, default=0)
+    viewed_at      = db.Column(db.DateTime, nullable=True)
+    answered_at    = db.Column(db.DateTime, nullable=True)
+    created_by     = db.Column(db.Integer, nullable=True)
+    created_at     = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class BackgroundJob(db.Model):
     """One long job (bulk receipt import, receipt binder, wrap-time rename)
     — 2026-12-04, Alembic 0035 + essential pass. The web workers do not
