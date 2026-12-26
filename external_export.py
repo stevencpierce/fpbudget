@@ -73,22 +73,6 @@ def _line_target(line, mapping_by_tag, mapping_by_fallback):
     return (str(line.account_code or ""), line.account_name or "")
 
 
-def _line_amount(line):
-    """Returns the estimated_total-equivalent for a BudgetLine. For non-labor
-    lines this is the stored estimated_total; for labor lines it's the gross
-    (qty × days × rate) before fringes/OT — matches MMB's expectation that
-    Fringe is a separate column."""
-    if getattr(line, 'is_labor', False):
-        try:
-            q = float(line.quantity or 1)
-            d = float(line.days or 1)
-            r = float(line.rate or 0)
-            return round(q * d * r, 2)
-        except Exception:
-            return float(line.estimated_total or 0)
-    return float(getattr(line, 'estimated_total', 0) or 0)
-
-
 def _fringe_label(line):
     """MMB/ShowBiz expect a short fringe label (e.g. 'N', 'S', 'I') — same
     values we already store on BudgetLine.fringe_type. Returns '' for
@@ -185,17 +169,29 @@ def _build_rows(budget, target):
 
     by_tag, by_fallback = _load_mappings(target)
 
+    # The budget's own calc (schedule + payroll rules), so the file adds up
+    # to the grid. Computed lines carry their number in estimated_total.
+    from app import _calc_lines
+    from budget_calc import is_computed_line
+    calc = _calc_lines(budget, lines)
+
     rows = []
     for ln in lines:
+        if (ln.line_tag or '') in ('header', 'spacer'):
+            continue
         # Attach catalog_item for _line_target() to use without extra queries
         if getattr(ln, 'catalog_item_id', None):
             setattr(ln, 'catalog_item', ci_map.get(ln.catalog_item_id))
         tc, tn = _line_target(ln, by_tag, by_fallback)
         unit, x = _rate_type_unit_x(ln)
-        qty = float(ln.quantity or 1)
-        days = float(ln.days or 1)
+        qty = 1.0 if ln.quantity is None or ln.is_labor else float(ln.quantity)
+        res = calc[ln.id]
+        days = float(res["day_count"] if "day_count" in res else (1 if ln.days is None else ln.days))
         rate = float(ln.rate or 0)
-        sub_total = float(ln.estimated_total or 0) if not getattr(ln, 'is_labor', False) else round(qty * days * rate, 2)
+        if is_computed_line(ln):
+            sub_total = amount = float(ln.estimated_total or 0)
+        else:
+            sub_total, amount = float(res["subtotal"]), float(res["est_total"])
         rows.append({
             "target_code": tc,
             "target_name": tn,
@@ -209,7 +205,7 @@ def _build_rows(budget, target):
             "x":            x,
             "rate":         rate,
             "sub_total":    sub_total,
-            "amount":       _line_amount(ln),
+            "amount":       amount,
             "is_labor":     getattr(ln, 'is_labor', False),
             "line_id":      ln.id,
         })
