@@ -716,7 +716,7 @@ def _validate_upload_file(fs, kind='document'):
 
 
 _CSRF_EXEMPT_PREFIXES = (
-    "/cron/", "/callsheet/confirm/", "/e/", "/qbo/oauth",
+    "/cron/", "/callsheet/confirm/", "/e/", "/r/", "/qbo/oauth",
     "/health", "/readyz", "/webhook",
     # /api/v1/ is bearer-token auth (Authorization header, never cookies) —
     # cross-site pages can't set that header, so CSRF doesn't apply. The
@@ -752,6 +752,8 @@ def _csrf_context():
 # service. Links in texts and emails use it, and on that host ONLY the call
 # sheet pages answer: no sign-in page, no budgets. Unset = as before.
 _CALLSHEET_HOST_ENDPOINTS = {'callsheet_view_public', 'callsheet_confirm_public',
+                             # receipt requests: the other page people outside see
+                             'receipt_request_page', 'receipt_request_photo', 'receipt_request_none',
                              'static', 'health', 'readyz'}
 
 
@@ -30352,6 +30354,28 @@ def _web_worker_essential_columns():
                      heartbeat_at  TIMESTAMP,
                      finished_at   TIMESTAMP)""",
                 "CREATE INDEX IF NOT EXISTS ix_background_job_project ON background_job (project_id, kind)",
+                # Receipt requests (2026-12-25, alembic 0036).
+                """CREATE TABLE IF NOT EXISTS receipt_request (
+                     id             SERIAL PRIMARY KEY,
+                     token          VARCHAR(64) NOT NULL,
+                     project_id     INTEGER NOT NULL,
+                     transaction_id INTEGER NOT NULL,
+                     payee_id       INTEGER,
+                     name           VARCHAR(200) NOT NULL,
+                     phone          VARCHAR(50),
+                     email          VARCHAR(200),
+                     account_key    VARCHAR(80),
+                     status         VARCHAR(20) NOT NULL DEFAULT 'open',
+                     reason         VARCHAR(300),
+                     doc_upload_id  INTEGER,
+                     sent_at        TIMESTAMP,
+                     times_sent     INTEGER NOT NULL DEFAULT 0,
+                     viewed_at      TIMESTAMP,
+                     answered_at    TIMESTAMP,
+                     created_by     INTEGER,
+                     created_at     TIMESTAMP)""",
+                "CREATE INDEX IF NOT EXISTS ix_receipt_request_token ON receipt_request (token)",
+                "CREATE INDEX IF NOT EXISTS ix_receipt_request_project ON receipt_request (project_id, status)",
                 # 2026-06-18 — AI vendor-cleanup watermark on charges (CSV/QBO).
                 "ALTER TABLE transaction ADD COLUMN IF NOT EXISTS ai_cleaned_at TIMESTAMP",
                 # 2026-06-18 — AI matching watermark + match source tag.
@@ -39514,6 +39538,7 @@ import routes.funding_backfill  # noqa: E402,F401
 import routes.receipt_import  # noqa: E402,F401
 import routes.receipts  # noqa: E402,F401
 import routes.receipt_register  # noqa: E402,F401
+import routes.receipt_requests  # noqa: E402,F401
 
 
 if __name__ == "__main__":

@@ -274,6 +274,11 @@
                   color: var(--aw-bar-fg); border: 1px solid var(--aw-bar-border); border-radius: 10px;
                   box-shadow: 0 8px 24px rgba(0,0,0,.28); z-index: 5; }
   .aw-actionbar[hidden] { display: none; }
+  .aw-asklist { list-style: none; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; display: grid; gap: 5px; }
+  .aw-asklist li { display: flex; justify-content: space-between; gap: 12px; }
+  .aw-field[hidden] { display: none; }
+  button.aw-flag.red { background: none; border: 0; padding: 0; font: inherit; font-size: 12px; cursor: pointer; max-width: 100%; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .aw-askby { display: flex; gap: 18px; font-size: 14px; } .aw-askby label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   .aw-actionbar .sel { font-size: 13px; font-weight: 600; }
   .aw-actionbar .spacer { flex: 1 1 auto; }
   .aw-actionbar .aw-btn { height: 36px; border-color: color-mix(in srgb, var(--aw-bar-fg) 22%, transparent);
@@ -639,6 +644,7 @@
         <button type="button" class="aw-btn primary" data-act="assign">Assign to line</button>
         <button type="button" class="aw-btn" data-act="split">Split</button>
         <button type="button" class="aw-btn" data-act="attach">Attach receipt</button>
+        <button type="button" class="aw-btn" data-act="ask-receipt">Ask for receipt</button>
         <button type="button" class="aw-btn" data-act="not-project">Not project</button>
         <button type="button" class="aw-btn icon" data-act="clear" aria-label="Clear selection">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l10 10M12 2L2 12"/></svg>
@@ -765,6 +771,32 @@
 </dialog>
 
 {# ── Attach receipt ── #}
+<dialog class="aw-dialog aw" id="aw-ask" aria-labelledby="aw-ask-title">
+  <form method="dialog" autocomplete="off">
+    <div class="aw-dhead">
+      <div><h2 id="aw-ask-title">Ask for a receipt</h2><div class="sub">They get a link, take a photo, and it lands on the charge for you to approve. No sign-in.</div></div>
+      <button type="button" class="aw-close" data-close aria-label="Close"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l10 10M12 2L2 12"/></svg></button>
+    </div>
+    <div class="aw-dbody" style="gap:12px">
+      <ul id="aw-ask-list" class="aw-asklist"></ul>
+      <div class="aw-field"><label for="aw-ask-name">Who has it</label>
+        <input id="aw-ask-name" type="text" list="aw-ask-people" maxlength="200" placeholder="Start typing a name"><datalist id="aw-ask-people"></datalist></div>
+      <div class="aw-askby" role="radiogroup" aria-label="How to ask">
+        <label><input type="radio" name="aw-ask-by" id="aw-ask-text" value="text"> Text</label>
+        <label><input type="radio" name="aw-ask-by" id="aw-ask-email" value="email"> Email</label>
+        <label><input type="radio" name="aw-ask-by" value="both"> Both</label>
+      </div>
+      <p class="help" id="aw-ask-quiet" hidden>Texts go out between 8 am and 9 pm Eastern. Email works now.</p>
+      <div class="aw-field" id="aw-ask-phone-row"><label for="aw-ask-phone">Mobile</label><input id="aw-ask-phone" type="tel" maxlength="50"></div>
+      <div class="aw-field" id="aw-ask-mail-row" hidden><label for="aw-ask-mail">Email</label><input id="aw-ask-mail" type="email" maxlength="200"></div>
+      <div class="aw-err" id="aw-ask-err" role="alert"></div>
+    </div>
+    <div class="aw-dfoot"><span class="note"></span><div class="acts">
+      <button type="button" class="aw-btn lg" data-close>Cancel</button>
+      <button type="button" class="aw-btn lg primary" id="aw-ask-send">Send text</button></div></div>
+  </form>
+</dialog>
+
 <dialog class="aw-dialog aw" id="aw-attach" aria-labelledby="aw-attach-title">
   <form method="dialog">
     <div class="aw-dhead">
@@ -936,4 +968,5 @@ __AJ.urls = {
 {# Receipts handoff (2026-12-04): the review pop-up + the full-width Receipts tab. #}
 <script src="{{ url_for('static', filename='receipt-review.js') }}?v={{ APP_COMMIT }}"></script>
 <script src="{{ url_for('static', filename='actuals-js/a06.js') }}?v={{ APP_COMMIT }}"></script>
+<script src="{{ url_for('static', filename='actuals-js/a07.js') }}?v={{ APP_COMMIT }}"></script>
 {% endblock %}

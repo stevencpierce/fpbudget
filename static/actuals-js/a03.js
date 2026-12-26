@@ -518,6 +518,7 @@
       if (t.receipt_suggestion) { items.push({ act: 'confirm-match', label: `Approve receipt match (${Math.round((t.receipt_suggestion.confidence || 0) * 100)}%)` }); items.push({ act: 'dismiss-match', label: 'Not a match' }); }
       items.push({ act: 'find-backup', label: 'Find backup' });
       items.push({ act: 'attach', label: 'Attach receipt' });
+      if (!t.has_backup) items.push({ act: 'ask-receipt', label: t.asked && t.asked.status === 'open' ? `Ask ${t.asked.name} again` : 'Ask someone for the receipt' });
       items.push({ act: 'add-reason', label: t.no_charge_reason ? 'Edit the missing-backup reason' : 'Add missing-backup reason' });
     }
     if (t.dup_group) { items.push({ hr: true }); items.push({ act: 'open-dup', label: 'Compare the duplicates', key: t.dup_group, tid: t.id }); }

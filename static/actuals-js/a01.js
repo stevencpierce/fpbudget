@@ -298,7 +298,12 @@
     if (yel.includes('possible_duplicate') && t.dup_group) return `<button type="button" class="aw-flag yellow linky" data-act="open-dup" data-key="${esc(t.dup_group)}" data-tid="${t.id}" title="Compare and settle this duplicate here (D)">Possible duplicate</button>`;
     if (red.includes('no_line')) return '<span class="aw-flag red">No line</span>';
     if (red.includes('split_mismatch')) return '<span class="aw-flag red">Split does not sum</span>';
-    if (red.includes('needs_backup')) return '<span class="aw-flag red">Needs backup</span>';
+    if (red.includes('needs_backup')) {
+      const k = t.asked;
+      if (k && k.status === 'none') return `<button type="button" class="aw-flag red linky" data-act="use-reason" data-tid="${t.id}" title="${esc(k.name)} says: ${esc(k.reason || '')}. Click to save it as the reason."><span class="ell">No receipt: ${esc(k.reason || '')}</span></button>`;
+      if (k && k.status === 'open') return `<span class="aw-flag red" title="Asked ${esc(k.name)} ${esc(whenText(k.at))}${k.times > 1 ? ', ' + k.times + ' times' : ''}${k.seen ? '. They opened the link.' : ''}"><span class="ell">Asked ${esc(k.name)}</span></span>`;
+      return '<span class="aw-flag red">Needs backup</span>';
+    }
     if (yel.includes('no_backup_credit')) return '<span class="aw-flag yellow" title="A refund or credit with no backup. It does not block wrap.">No backup</span>';
     if (yel.includes('possible_duplicate')) return '<span class="aw-flag yellow">Possible duplicate</span>';
     if (yel.includes('amount_mismatch')) return '<span class="aw-flag yellow">Receipt amount differs</span>';

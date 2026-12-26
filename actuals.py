@@ -3627,6 +3627,9 @@ def last_match_for_project(project_id):
 MATCH_SUGGEST_MIN   = 0.50
 MATCH_STRONG_GAP    = 0.08
 MATCH_LOOKBACK_DAYS = 400
+# Suggestions the engine never rewrites: the AI pass's, and a photo a person
+# sent for that very charge (routes/receipt_requests.py).
+HELD_MATCH_SOURCES  = ('ai', 'request')
 MATCH_NEAR_DOLLARS  = 5.0
 MATCH_TIP_PCT       = 0.25
 MATCH_FX_PCT        = 0.05    # a foreign receipt's own exchange rate vs the card's
@@ -4110,7 +4113,7 @@ def open_charges(project_id, days=MATCH_LOOKBACK_DAYS, include_suggested=True):
         if t.id in with_evidence:
             continue
         if t.doc_upload_id:
-            if not include_suggested or t.match_status != 'suggested' or (t.match_source or '') == 'ai':
+            if not include_suggested or t.match_status != 'suggested' or (t.match_source or '') in HELD_MATCH_SOURCES:
                 continue
         if (t.match_status or '') == 'confirmed' and t.doc_upload_id:
             continue
@@ -4141,7 +4144,7 @@ def open_receipts(project_id, days=MATCH_LOOKBACK_DAYS):
               .filter(Transaction.doc_upload_id.in_(ids),
                       Transaction.source != 'doc_upload',
                       db.or_(Transaction.match_status == 'confirmed',
-                             Transaction.match_source == 'ai')).all()}
+                             Transaction.match_source.in_(HELD_MATCH_SOURCES))).all()}
     linked |= {r[0] for r in db.session.query(_EE.doc_upload_id)
                .filter(_EE.doc_upload_id.in_(ids)).all()}
     own = {}
@@ -4227,7 +4230,7 @@ def refresh_match_suggestions(project_id, days=MATCH_LOOKBACK_DAYS):
                 t.updated_at = now
             claim_for(t, project_id, why='receipt suggested', receipt=True)
             written += 1
-        elif t.doc_upload_id and t.match_status == 'suggested' and (t.match_source or '') != 'ai':
+        elif t.doc_upload_id and t.match_status == 'suggested' and (t.match_source or '') not in HELD_MATCH_SOURCES:
             t.doc_upload_id = None
             t.match_status = 'unmatched'
             t.match_confidence = None

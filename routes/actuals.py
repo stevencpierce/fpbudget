@@ -4467,6 +4467,8 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
         logging.warning(f"[workspace.json] counted-twice scan failed: {_cte}")
 
     transactions, not_project, claimed_elsewhere = [], [], []
+    from routes.receipt_requests import requests_by_charge as _rbc
+    asked = _rbc(pid)
     matched_doc_ids = set()
     # A receipt behind several charges is compared with their total: each
     # charge alone is smaller than the receipt, which is not a mismatch.
@@ -4585,6 +4587,7 @@ def _build_workspace(pid, run_matchers=True, with_budget=True):
             "splits": splits,
             "itemized": itemized,
             "receipt": receipt,
+            "asked": asked.get(t.id),
             "receipt_suggestion": suggestion_doc,
             "has_backup": has_backup,
             "no_charge_reason": getattr(t, 'no_charge_reason', None),
