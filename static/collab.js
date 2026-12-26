@@ -152,6 +152,7 @@
   socket.on('field_change', function(data) {
     if (!data.line_id || !data.data) return;
     if (data.user_id === MY_ID) return;
+    if (window.FPLineRefresh && FPLineRefresh.on()) { FPLineRefresh.remote(data); return; }   // b23.js
     if (typeof _myEditedLines !== 'undefined' && _myEditedLines.has(data.line_id)) return;
 
     var row = document.querySelector('tr[data-id="' + data.line_id + '"]');

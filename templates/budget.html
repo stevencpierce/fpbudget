@@ -71,6 +71,8 @@
   <div id="collab-bar" style="display:flex;align-items:center;gap:8px;margin-right:8px">
     <div id="collab-viewers" style="display:flex;gap:4px"></div>
     <span id="collab-edit-hint" style="font-size:.72rem;color:var(--text-muted)"></span>
+    <label class="others-changes" title="What happens on your screen when someone else edits this budget. Only affects you.">Others' changes
+      <select id="others-changes"><option value="auto">Update by themselves</option><option value="ask">Ask me first</option></select></label>
     <span id="collab-sync-flash" style="font-size:.7rem;color:var(--green);opacity:0;transition:opacity .4s"></span>
   </div>
   <!-- Structural-change toast (lines added/removed by someone else) -->
@@ -11669,4 +11671,5 @@ __BJ["b18_PIDm"] = {{ project.id }}, BIDm = {{ budget.id }};
 <script src="{{ url_for('static', filename='budget-js/b20.js') }}?v={{ APP_COMMIT }}"></script>
 <script>window.__FP_TOTALS_URL = {{ url_for('budget_totals_json', pid=project.id, bid=budget.id) | tojson }};</script>
 <script src="{{ url_for('static', filename='budget-js/b22.js') }}?v={{ APP_COMMIT }}"></script>
+<script src="{{ url_for('static', filename='budget-js/b23.js') }}?v={{ APP_COMMIT }}"></script>
 {% endblock %}

@@ -38,10 +38,13 @@ function _collabPingPresence() {
 }
 
 function _collabLivePatch() {
+  const _asked = Date.now();
   fetch(_LIVE_URL)
     .then(r => r.json())
     .then(d => {
       if (!d.lines) return;
+      // "Ask me first": changes wait behind an icon on the line (b23.js).
+      if (window.FPLineRefresh && FPLineRefresh.on()) { FPLineRefresh.poll(d, _asked); return; }
 
       // Initialise known line IDs on first poll
       if (_knownLineIds === null) {

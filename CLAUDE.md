@@ -344,6 +344,12 @@ tagged `err_ref` matching the user-facing ERR-XXXX code. Test route:
 - Totals after an edit: the page shows `/projects/<pid>/budget/<bid>/
   totals.json` (`calc_top_sheet`), painted by `static/budget-js/b22.js`; the
   page's own sums are only the first, instant guess.
+- Other people's edits (2026-12-25): `static/budget-js/b23.js`, a per-browser
+  choice (`fp-others-changes`: auto | ask, auto is the default). In "ask" a
+  changed line keeps what it showed and gets a refresh icon; b11.js (10-second
+  check) and collab.js (live channel) hand their data to `FPLineRefresh`.
+  `/live` names the editor per line (`by`, from activity_log) because the live
+  channel only reaches people on the same server worker.
 - In a template that extends base.html nothing after the last `endblock` is
   rendered (`tests/unit/test_template_blocks.py` guards it).
 
