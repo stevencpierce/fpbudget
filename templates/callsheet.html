@@ -2009,7 +2009,11 @@ function collectCallSheetData() {
   // it out (CS_LOGOS === null) preserves the server-side project-default
   // fallback for sheets that were never touched.
   if (Array.isArray(CS_LOGOS)) _payload.logos = CS_LOGOS;
-  return _payload;
+  // A COPY, always. The maps above (hidden, headings, departments, added
+  // recipients) are edited in place; returning them by reference made the
+  // baseline change along with every edit, so doAutoSave saw no difference and
+  // never sent them (Sep 27 to Dec 25, 2026).
+  return JSON.parse(JSON.stringify(_payload));
 }
 
 // Read the ✉ Message panel inputs into CS_AUDIENCE_MESSAGES and return it. Safe
