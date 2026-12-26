@@ -86,10 +86,12 @@
     opts = opts || {};
     S.loading = true;
     const seq = S.loadSeq = (S.loadSeq || 0) + 1;
+    watch();                                    // from before the read, so no change falls between
     try {
       const d = opts.data || await AW.get(AJ.urls.workspace + '?matchers=0');
       if (seq !== S.loadSeq) return;            // a newer load is on its way
       S.data = d;
+      if (!opts.data) watch().clear();          // just read: nothing is out of date
       S.byId = new Map();
       (d.transactions || []).forEach(t => S.byId.set(t.id, t));
       (d.not_project || []).forEach(t => S.byId.set(t.id, t));
@@ -121,6 +123,22 @@
     } finally { if (seq === S.loadSeq) S.loading = false; }
     if (!opts.data) matchSoon();
   };
+
+  // Somebody else coded, matched or split a charge: an icon on that row and a
+  // note, never a silent change (static/live-changes.js).
+  let watcher = null;
+  function watch() {
+    if (!watcher) watcher = FP.watchChanges({
+      pid: PID, areas: 'charge', noun: 'charge',
+      onMark: () => { if (S.data && !midAction() && S.view !== 'receipts') AW.render(); },
+      update: () => { AW.load({ keepFocus: true }); if (AW.receiptsView && AW.receiptsView.state.data) AW.receiptsView.refresh(); }
+    });
+    return watcher;
+  }
+  document.addEventListener('click', e => {
+    if (!e.target.closest('[data-live-update]')) return;
+    e.preventDefault(); e.stopPropagation(); AW.load({ keepFocus: true });
+  }, true);
 
   // The matchers (receipt suggestions, line suggestions) can take seconds,
   // so nobody waits for them: they run after the page has painted, and the
@@ -350,7 +368,7 @@
          ${container ? 'data-container="1"' : ''} ${t.receipt ? 'data-has-doc="1"' : ''}>
       <div class="aw-cell"><input type="checkbox" ${selected ? 'checked' : ''} aria-label="Select ${esc(t.vendor)}" data-sel="${t.id}"></div>
       <div class="aw-cell num muted">${esc(shortDate(t.date))}</div>
-      <div class="aw-cell"><span class="vendor ell" title="Double-click the row or press Enter for details">${esc(t.vendor)}</span>${memo}</div>
+      <div class="aw-cell">${watcher && watcher.marks()[t.id] != null ? FP.refreshIcon(watcher.marks()[t.id]) : ''}<span class="vendor ell" title="Double-click the row or press Enter for details">${esc(t.vendor)}</span>${memo}</div>
       <div class="aw-cell num right ${amtCls}">${money(t.amount)}</div>
       <div class="aw-cell num muted fund">${cardCell(t)}</div>
       <div class="aw-cell">${sourceChip(t)}</div>

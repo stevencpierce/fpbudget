@@ -25161,6 +25161,7 @@ def callsheet_save(pid, bid, date_str):
     # sparse save is fine by construction, so no 409 is raised for it;
     # full-payload saves from old clients keep the strict check.
     sparse = bool(payload.pop('_sparse', False))
+    others = False                 # did somebody save since this tab loaded?
     rec = CallSheetData.query.filter_by(
         budget_id=bid, date=selected_date, schedule_mode=sched_mode).first()
     if not rec:
@@ -25170,6 +25171,7 @@ def callsheet_save(pid, bid, date_str):
             payload = _cs_strip_nulls(payload)
     else:
         server_rev = rec.updated_at.isoformat() if rec.updated_at else None
+        others = bool(client_rev and server_rev and client_rev != server_rev)
         if not sparse and client_rev and server_rev and client_rev != server_rev:
             return jsonify({"error": "conflict", "conflict": True,
                             "server_rev": server_rev}), 409
@@ -25186,7 +25188,7 @@ def callsheet_save(pid, bid, date_str):
     rec.data_json = json.dumps(payload)
     rec.updated_at = datetime.utcnow()
     db.session.commit()
-    return jsonify({"ok": True, "rev": rec.updated_at.isoformat()})
+    return jsonify({"ok": True, "rev": rec.updated_at.isoformat(), "others": others})
 
 
 def _cs_deep_merge(base, patch):
@@ -39539,6 +39541,7 @@ import routes.receipt_import  # noqa: E402,F401
 import routes.receipts  # noqa: E402,F401
 import routes.receipt_register  # noqa: E402,F401
 import routes.receipt_requests  # noqa: E402,F401
+import routes.live_changes  # noqa: E402,F401
 
 
 if __name__ == "__main__":

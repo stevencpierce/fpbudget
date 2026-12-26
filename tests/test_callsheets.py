@@ -72,3 +72,31 @@ def test_callsheet_back_to_budget(callsheet_page: Page):
     assert href and "/budget/" in href, f"Unexpected Back-to-Budget href: {href}"
     page.goto(f"{BASE_URL}{href}", wait_until="networkidle", timeout=15_000)
     expect(page).to_have_url(re.compile(r"/projects/\d+/budget/\d+"))
+
+
+def test_callsheet_in_place_edits_survive_a_reload(callsheet_page: Page):
+    """A changed heading, a hidden section and an added recipient were never
+    sent to the server from Sep 27 to Dec 25, 2026: the save compared the
+    page with a baseline that shared the same objects."""
+    p = callsheet_page
+    key = p.evaluate("""() => {
+        const el = document.querySelector('[data-cs-text]');
+        el.focus(); el.textContent = 'Heading changed by a test'; el.blur();
+        return el.getAttribute('data-cs-text');
+    }""")
+    p.wait_for_timeout(900)
+    hid = p.evaluate("""() => {
+        const b = Array.from(document.querySelectorAll('[data-cs-key]')).map(x => x.getAttribute('data-cs-key'))[0];
+        CS_HIDDEN[b] = true; CS_MANUAL_RECIPIENTS.push({name: 'Test Person', email: 'test-person@example.com', phone: ''});
+        doAutoSave(); return b;
+    }""")
+    p.wait_for_timeout(900)
+    p.reload()
+    p.wait_for_load_state("domcontentloaded")
+    p.wait_for_timeout(500)
+    got = p.evaluate("([k, h]) => [CS_TEXT_OVERRIDES[k], CS_HIDDEN[h], CS_MANUAL_RECIPIENTS.some(m => m.email === 'test-person@example.com')]", [key, hid])
+    # put the sheet back
+    p.evaluate("""([k, h]) => { delete CS_TEXT_OVERRIDES[k]; delete CS_HIDDEN[h];
+        CS_MANUAL_RECIPIENTS = CS_MANUAL_RECIPIENTS.filter(m => m.email !== 'test-person@example.com'); doAutoSave(); }""", [key, hid])
+    p.wait_for_timeout(900)
+    assert got == ['Heading changed by a test', True, True]
